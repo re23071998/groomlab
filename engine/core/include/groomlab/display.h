@@ -327,6 +327,9 @@ struct TubeDisplayOptions {
     // on top of its color (its root tube's with Colors), so a level's tubes tell apart.
     bool levelColors = false;
     std::string hiddenGuideGroups;
+    // The frozen guides' tubes drawn too (DisplaySettings::frozenGuides: the frozen eye); off, a
+    // guide carrying the freeze mask draws no tube, as its curve draws none.
+    bool frozenGuides = true;
     // The tube hierarchy's Lock view: a guide group's name whose tubes alone draw (shown or hidden as
     // guides); the guides draw as hiddenGuideGroups says. "": tubes as their guides.
     std::string tubeViewGroup;
@@ -511,6 +514,10 @@ struct DisplaySettings {
     // Guides (off: their part lines and flow arrows hidden with them); `parts`: the part lines
     // (the Part tool's), shown with the guides.
     bool guides = true, parts = true;
+    // The frozen guides shown (Maya's frozen eye): off, the guides carrying the freeze mask
+    // (inherited too) are not drawn — their curves, their dots and their tube surfaces. A viewport
+    // toggle: renders and exports never read it.
+    bool frozenGuides = true;
     // The brushes' hover outline of the guides a press would touch (the guides display's Highlight;
     // StrokeHost::highlightsGuides): hosts hand it to their brushes, the builder draws nothing of it.
     bool guideHighlight = true;

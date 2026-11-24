@@ -1413,11 +1413,14 @@ void colorTubeSurface(DisplayGeometry& batch, std::size_t first, const std::arra
 TubeDisplay buildTubeDisplay(const GuideHierarchy& hierarchy, const TubeDisplayOptions& options,
                              const std::set<GuideId>& selected) {
     TubeDisplay out;
-    const std::vector<const HierarchyGuide*> guides =
-        activeTubeGuides(hierarchy, options.hiddenGuideGroups, "", options.tubeViewGroup, options.mixedView);
+    // (The frozen eye: off, a frozen guide's tube draws nothing, as its curve draws none.)
+    const std::vector<const HierarchyGuide*> guides = activeTubeGuides(
+        hierarchy, options.hiddenGuideGroups, options.frozenGuides ? "" : "freeze", options.tubeViewGroup, options.mixedView);
     std::set<const HierarchyGuide*> live;
-    for (const HierarchyGuide* g : activeTubeGuides(hierarchy, options.hiddenGuideGroups, "freeze", options.tubeViewGroup, options.mixedView)) live.insert(g);
-    const bool anyDim = live.size() != guides.size();
+    if (options.frozenGuides) {
+        for (const HierarchyGuide* g : activeTubeGuides(hierarchy, options.hiddenGuideGroups, "freeze", options.tubeViewGroup, options.mixedView)) live.insert(g);
+    }
+    const bool anyDim = options.frozenGuides && live.size() != guides.size();
     constexpr float kDim = 0.3f;
     const std::vector<GuideId> rootTubes = options.colors ? hierarchy.rootTubeIds() : std::vector<GuideId>{};
     // Each tube's color (Colors): its root tube's, else its own from its ID; false: the plain color.
@@ -2376,7 +2379,7 @@ void DisplayBuilder::buildGuides(const DisplayInputs& in, const DisplaySettings&
     const int smoothing = std::clamp(s.guideSmoothing, 1, 16);
     const int pointMode = s.guidePoints;
     std::uint64_t key = hashCombine(hash64(in.hierarchyVersion), (s.guides ? 1u : 0u) + (byLayer ? 4u : 0u) +
-                                                                     32u * static_cast<unsigned>(pointMode));
+                                                                     (s.frozenGuides ? 0u : 8u) + 32u * static_cast<unsigned>(pointMode));
     key = hashCombine(key, theme.version);
     key = hashCombine(key, static_cast<std::uint64_t>(smoothing));
     key = hashChars(hashChars(hashChars(key, s.hiddenGuideGroups), s.tubeViewGroup), s.mixedView);
@@ -2504,6 +2507,10 @@ void DisplayBuilder::buildGuides(const DisplayInputs& in, const DisplaySettings&
             if (found == groupDraws.end()) continue;
             const GroupDraw& d = found->second;
             if (d.level < 0 || d.level >= kMaxDrawnGuideLevels) continue;
+            if (!s.frozenGuides && attributes) {  // the frozen eye: the guide draws nothing
+                float frozen = 0.0f;
+                if (hierarchy->effectiveAttribute(g, "freeze", &frozen) && frozen >= 0.5f) continue;
+            }
             // (Mixed view decides guide by guide; else the group's hidden, found once. A guide hidden
             // by itself, kHiddenLayer: the radial menu's Visibility, is hidden either way.)
             const bool alone = hiddenLayer && groomlab::guideHidden(*hierarchy, g);
@@ -2710,7 +2717,7 @@ void DisplayBuilder::buildBrushTubes(const DisplayInputs& in, const DisplaySetti
     if (colors) item(DisplayItemId::TubeWires).color = {0.62f, 0.62f, 0.62f, s.theme.tubeWires[3]};  // (buildTubeDisplay's gray)
     std::uint64_t key = on ? hashCombine(hashCombine(hash64(in.hierarchyVersion), in.selectionHash),
                                          (s.tubeWires ? 1u : 0u) + (s.tubeShaded ? 2u : 0u) + (colors ? 4u : 0u) +
-                                             (s.tubeLevelColors ? 8u : 0u))
+                                             (s.tubeLevelColors ? 8u : 0u) + (s.frozenGuides ? 0u : 16u))
                            : 0;
     if (on) key = hashCombine(hashChars(hashChars(hashChars(key, s.hiddenGuideGroups), s.tubeViewGroup), s.mixedView), reinterpret_cast<std::uintptr_t>(hierarchy.get()));
     if (on) key = hashCombine(key, reinterpret_cast<std::uintptr_t>(in.braidParentTubes.get()));
@@ -2731,6 +2738,7 @@ void DisplayBuilder::buildBrushTubes(const DisplayInputs& in, const DisplaySetti
         options.colors = colors;
         options.levelColors = s.tubeLevelColors;
         options.hiddenGuideGroups = s.hiddenGuideGroups;
+        options.frozenGuides = s.frozenGuides;
         options.tubeViewGroup = s.tubeViewGroup;
         options.mixedView = s.mixedView;
         options.braids = in.braidParentTubes;

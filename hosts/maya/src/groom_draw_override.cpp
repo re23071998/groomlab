@@ -556,6 +556,7 @@ void GroomSubSceneOverride::updateTubeWires(MHWRender::MSubSceneContainer& conta
     tubeWireframeDrawn_ = shape_ && shape_->tubeWireframe();
     tubeColorsDrawn_ = shape_ && shape_->tubeColors();
     tubeLevelColorsDrawn_ = shape_ && shape_->tubeLevelColors();
+    const bool frozenGuidesDrawn = displayFlag(GroomShape::aDisplayFrozenGuides);  // (the frozen eye)
     uiSelection_ = shape_ ? shape_->selectionHash() : 0;  // the selected tubes stand out
     if (!tubeWiresDrawn_) {
         giveBack();
@@ -575,7 +576,8 @@ void GroomSubSceneOverride::updateTubeWires(MHWRender::MSubSceneContainer& conta
                                     hashChars(hashChars(hashChars(0x7B3u, hidden), tubeView), mixedView));
     key = hashCombine(key, reinterpret_cast<std::uintptr_t>(braids.get()));
     key = hashCombine(key, reinterpret_cast<std::uintptr_t>(hierarchy.get()));
-    key = hashCombine(key, (tubeShadedDrawn_ ? 2u : 1u) + (tubeWireframeDrawn_ ? 4u : 0u) + (tubeColorsDrawn_ ? 8u : 0u) + (tubeLevelColorsDrawn_ ? 16u : 0u));
+    key = hashCombine(key, (tubeShadedDrawn_ ? 2u : 1u) + (tubeWireframeDrawn_ ? 4u : 0u) + (tubeColorsDrawn_ ? 8u : 0u) +
+                                (tubeLevelColorsDrawn_ ? 16u : 0u) + (frozenGuidesDrawn ? 0u : 32u));
     if (key == tubeWiresKey_ && (container.find(kTubeWiresItem) || container.find(kTubeSurfacesItem))) return;
     tubeWiresKey_ = key;
     // The core's tubes (buildTubeDisplay, every host's): every guide shown, the selected ones
@@ -590,6 +592,7 @@ void GroomSubSceneOverride::updateTubeWires(MHWRender::MSubSceneContainer& conta
     options.shaded = tubeShadedDrawn_;
     options.colors = tubeColorsDrawn_;
     options.levelColors = tubeLevelColorsDrawn_;
+    options.frozenGuides = frozenGuidesDrawn;
     options.hiddenGuideGroups = hidden;
     options.tubeViewGroup = tubeView;
     options.mixedView = mixedView;
@@ -744,6 +747,7 @@ DisplaySettings GroomSubSceneOverride::readSettings() {
     s.instances = displayFlag(GroomShape::aDisplayInstances);
     s.hair = displayFlag(GroomShape::aDisplayHair);  // (the eye: the guides draw either way)
     s.guides = displayFlag(GroomShape::aDisplayGuides);
+    s.frozenGuides = displayFlag(GroomShape::aDisplayFrozenGuides);  // (the frozen eye: the guides draw either way)
     s.tubes = false;  // (the tubes: the shape's tubeWires, drawn here with their look, the Tubes switch included)
     s.guideWidth = floatPlug(GroomShape::aGuideWidth);
     s.guideColorMode = MPlug(object_, GroomShape::aGuideColorMode).asShort();

@@ -618,6 +618,16 @@ GLYPHS = {
     "guidesOff": '<g opacity="0.5" fill="none" stroke="{c}" stroke-width="2.2" stroke-linecap="round" '
                  'stroke-linejoin="round"><path d="M5 17A12 12 0 0 1 17 5"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/></g>'
                  '<path d="M4 20 L20 4" stroke="{c}" stroke-width="2" stroke-linecap="round"/>',
+    # Frozen guides (the frozen eye): the guides' curve with a snowflake, struck through when hidden.
+    "frozen": '<g fill="none" stroke="{c}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+              '<path d="M5 17A12 12 0 0 1 17 5"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/></g>'
+              '<path d="M4 2.6 V7.4 M1.9 3.8 L6.1 6.2 M6.1 3.8 L1.9 6.2" fill="none" stroke="{c}" '
+              'stroke-width="1.5" stroke-linecap="round"/>',
+    "frozenOff": '<g opacity="0.5" fill="none" stroke="{c}" stroke-width="2.2" stroke-linecap="round" '
+                 'stroke-linejoin="round"><path d="M5 17A12 12 0 0 1 17 5"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/></g>'
+                 '<path d="M4 2.6 V7.4 M1.9 3.8 L6.1 6.2 M6.1 3.8 L1.9 6.2" fill="none" stroke="{c}" '
+                 'stroke-width="1.5" stroke-linecap="round"/>'
+                 '<path d="M4 20 L20 4" stroke="{c}" stroke-width="2" stroke-linecap="round"/>',
     # A push pin (Maya's pinned panels): standing up when pinned, leaning (outlined) when not.
     "pin": '<g transform="rotate(40 12 12)"><path d="M9 4 H15 M10.5 4 V10 L7.5 14 H16.5 L13.5 10 V4 M12 14 V20.5" '
            'fill="none" stroke="{c}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></g>',

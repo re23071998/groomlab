@@ -129,7 +129,8 @@ global proc AEgroomLabShapeTemplate(string $nodeName)
                             "strandColorSource", "strandColorMin", "strandColorMax",
                             // in the Groom Tools (the eyes, the guides menu, Correctives, Select), the
                             // Cards node's panel, or the Inputs' file row
-                            "displayHair", "displayGuides", "displayFlow", "displayTubes", "displayInstances",
+                            "displayHair", "displayGuides", "displayFrozenGuides", "displayFlow", "displayTubes",
+                            "displayInstances",
                             "displayOverlaysOnTop", "guideWidth", "guidePoints", "guideSmoothing", "isolateGroup",
                             "guideColorMode", "sculptDisplay", "sculptDensity", "softSelectRadius", "displayCards",
                             "displayCardTextures", "cardDensity", "groomFile"};
