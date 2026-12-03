@@ -2913,14 +2913,19 @@ class ToolPalette(QtWidgets.QWidget):
         if self.timer.interval() != wanted:
             self.timer.setInterval(wanted)
         mode = self.context_tool()
+        if mode == "freeze" and self.tool == "paint":
+            # Paint on the freeze map is still the Paint brush (the tab's own): not the Freeze tile.
+            mode = "paint"
         if mode is not None:
             if mode != self.tool and mode in self.buttons:
-                if self.tool == "paint":
+                was_painting = self.tool == "paint"
+                if was_painting:
                     self.paint_tab.end_painting()  # the brush left Paint (a hotkey, the tool settings)
                 self.tool = mode
                 self.tool_tubes()
                 self.buttons[mode].setChecked(True)
-                self.leave_paint_tab()
+                if was_painting or self.current_tab() == "photos":
+                    self.leave_paint_tab()
                 self.show_tool_settings()
             # (the Paint card while another brush is on shows Paint's own: left alone)
             if not self.radius.busy() and self._brush_shown == self.tool:
@@ -2999,6 +3004,7 @@ class ToolPalette(QtWidgets.QWidget):
 
     def activate(self, tool):
         from maya import cmds
+        before = self.tool
         if tool == "paint" and self.tool == "paint" and cmds.currentCtx() == groomlab.BRUSH_CONTEXT:
             self.stop_tool()  # the Paint tile again: done painting
             return
@@ -3078,6 +3084,9 @@ class ToolPalette(QtWidgets.QWidget):
             name = self.paint_tab.current() or self.paint_tab.new_map()
             if not name:
                 self.status.setText("Make a map to paint (New...).")
+                self.tool = before  # nothing started: the tool it had stays
+                self.check_tiles(before)
+                self.show_tool_settings()
                 return
             kwargs["attribute"] = name
             kwargs.update(self.paint_tab.paint_flags())
