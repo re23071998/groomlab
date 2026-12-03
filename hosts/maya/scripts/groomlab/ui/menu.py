@@ -2213,7 +2213,7 @@ def open_graph_editor():
 def show_all(what, on):
     """GroomLab > Display (and the Groom Tools' eyes, Shift+click or right-click): every groom's hair
     (`what` "hair": the strands alone), guides ("guides"), frozen guides ("frozen") or tubes ("tubes"),
-    shown or hidden in one undo step; said in the viewport."""
+    shown or hidden (not an undo step: what the viewport shows); said in the viewport."""
     import groomlab
     setter = {"guides": groomlab.set_all_guides_visible, "frozen": groomlab.set_all_frozen_guides_visible,
               "tubes": groomlab.set_all_tubes_visible}.get(what, groomlab.set_all_hair_visible)
@@ -2227,7 +2227,8 @@ def show_all(what, on):
 
 def highlight_hidden_guides(on):
     """The Groom Tools' frozen eye's right-click menu: the brushes' hover outline draws the frozen
-    guides the frozen eye hides (`on`), or only the guides drawn (the current groom's), one undo step."""
+    guides the frozen eye hides (`on`), or only the guides drawn (the current groom's), not an undo
+    step."""
     import groomlab
     groom = groomlab.active_groom()
     if groom:

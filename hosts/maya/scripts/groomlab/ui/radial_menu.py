@@ -36,6 +36,7 @@ import os
 from maya import cmds
 
 import groomlab
+from groomlab.base import no_undo
 from groomlab.ui import definitions, messages, qt, theme, widgets
 from groomlab.ui.qt import QtCore, QtGui, QtWidgets
 
@@ -246,14 +247,15 @@ def show_all_guides():
     if not hidden and not groups:
         messages.say("no guide is hidden", warning=False)
         return
-    cmds.undoInfo(openChunk=True, chunkName="show all guides")
-    try:
-        if groups:
+    if groups:  # (the groups' visibility is display only: not an undo step)
+        with no_undo():
             cmds.setAttr(groom + ".hiddenGuideGroups", "", type="string")
-        if hidden:
+    if hidden:  # (the hidden layer is stored on the guides: one undo step of its own)
+        cmds.undoInfo(openChunk=True, chunkName="show all guides")
+        try:
             cmds.groomLabGuides(groom, removeAttribute="hidden")
-    finally:
-        cmds.undoInfo(closeChunk=True)
+        finally:
+            cmds.undoInfo(closeChunk=True)
     _refresh_groups_panel()
 
 
@@ -316,7 +318,8 @@ def toggle_tubes_always():
     if window is not None and hasattr(window, "tube_show"):
         window.tube_show.setChecked(on)  # (it sets the groom's)
     else:
-        cmds.setAttr(_groom() + ".displayTubes", on)
+        with no_undo():  # (display only)
+            cmds.setAttr(_groom() + ".displayTubes", on)
 
 
 # The tubes' look (the Tubes panel's chips): the palette's chip, else the brush context's flag.
@@ -611,7 +614,8 @@ def pick_group(name):
     groom = _groom()
     names = [g["name"] for g in guides.list_guide_groups(groom)]
     hidden = groomlab_core.pick_working_group(guides.hidden_guide_groups(groom), names, name)
-    cmds.setAttr(groom + ".hiddenGuideGroups", " ".join(hidden), type="string")
+    with no_undo():  # (the groups' visibility is display only)
+        cmds.setAttr(groom + ".hiddenGuideGroups", " ".join(hidden), type="string")
     _refresh_groups_panel()
     shown = [n for n in names if n not in hidden]
     messages.say("every guide group shown" if len(shown) == len(names) else "guide groups shown: " + ", ".join(shown),

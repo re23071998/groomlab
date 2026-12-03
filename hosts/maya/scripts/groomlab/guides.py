@@ -7,7 +7,7 @@ import json
 import groomlab_core
 from maya import cmds
 
-from groomlab.base import ensure_plugin, undo_chunk, _shape_of
+from groomlab.base import ensure_plugin, no_undo, undo_chunk, _shape_of
 from groomlab.params import get_graph, set_graph
 from groomlab.paths import portable_path
 
@@ -176,11 +176,13 @@ def hidden_guide_groups(groom):
 
 def show_guide_group(groom, group, visible=True):
     """Show or hide a guide group in the viewport. Hidden groups aren't drawn,
-    brushed or picked by the select tool; the strands they drive stay."""
+    brushed or picked by the select tool; the strands they drive stay. Not an
+    undo step: what the viewport shows is not an edit."""
     hidden = [g for g in hidden_guide_groups(groom) if g != group]
     if not visible:
         hidden.append(group)
-    cmds.setAttr(groom + ".hiddenGuideGroups", " ".join(hidden), type="string")
+    with no_undo():
+        cmds.setAttr(groom + ".hiddenGuideGroups", " ".join(hidden), type="string")
 
 
 def clear_guides(groom):
@@ -355,8 +357,10 @@ def set_sculpt_display(groom, mode="normal", density=1.0):
 
 
 def isolate_group(groom, group=None):
-    """Show one guide group (with its child groups) at full color and dim the rest; None shows all."""
-    cmds.setAttr(groom + ".isolateGroup", group or "", type="string")
+    """Show one guide group (with its child groups) at full color and dim the rest; None shows all.
+    Display only: not an undo step."""
+    with no_undo():
+        cmds.setAttr(groom + ".isolateGroup", group or "", type="string")
 
 
 def color_guides_by_map(groom, name=None):

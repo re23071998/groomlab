@@ -273,42 +273,60 @@ class GroomingTest(unittest.TestCase):
     def test_show_and_hide_the_hair_and_the_guides(self):
         # The Groom Tools' eyes and GroomLab > Display: one groom or every groom, its hair (displayHair:
         # the strands alone, the transform and the guides left) or its guides (displayGuides, every
-        # guide group: the hair left), each one undo step.
+        # guide group: the hair left). What the viewport shows is no undo step: each toggle leaves
+        # the queue's last edit to undo.
         from groomlab.ui import menu
         other = groomlab.create_groom(cmds.polySphere(name="otherHead")[0], name="other")
         both = (self.groom, other)
         transform = cmds.listRelatives(self.groom, parent=True, fullPath=True)[0]
+        width = cmds.getAttr(self.groom + ".guideWidth")
+
+        def edit():
+            """An undoable edit of the groom, undone after a toggle."""
+            cmds.setAttr(self.groom + ".guideWidth", width + 1.0)
+
+        def the_edit_undoes():
+            cmds.undo()  # the width's edit, not the eye's
+            self.assertAlmostEqual(cmds.getAttr(self.groom + ".guideWidth"), width)
+
         self.assertTrue(groomlab.hair_visible(self.groom))
         shown = cmds.getAttr(self.groom + ".outStrandCount")
+        edit()
         groomlab.set_hair_visible(self.groom, False)
         self.assertEqual([groomlab.hair_visible(g) for g in both], [False, True])
         self.assertTrue(cmds.getAttr(transform + ".visibility"))  # the groom node stays: its guides draw
         self.assertTrue(groomlab.guides_visible(self.groom))
         # Hidden, the strands are kept as they were, not evaluated again (the guides are).
         self.assertEqual(cmds.getAttr(self.groom + ".outStrandCount"), shown)
-        cmds.undo()
-        self.assertTrue(groomlab.hair_visible(self.groom))
+        the_edit_undoes()
+        self.assertFalse(groomlab.hair_visible(self.groom))  # (not undone: no undo step)
+        groomlab.set_hair_visible(self.groom, True)
+        edit()
         groomlab.set_guides_visible(self.groom, False)
         self.assertEqual([groomlab.guides_visible(g) for g in both], [False, True])
-        cmds.undo()
-        self.assertTrue(groomlab.guides_visible(self.groom))
+        the_edit_undoes()
+        self.assertFalse(groomlab.guides_visible(self.groom))
+        groomlab.set_guides_visible(self.groom, True)
+        edit()
         menu.ACTIONS["display.hideAllGuides"]()
         self.assertEqual([cmds.getAttr(g + ".displayGuides") for g in both], [False, False])
-        cmds.undo()  # one step
+        the_edit_undoes()
+        self.assertEqual([groomlab.guides_visible(g) for g in both], [False, False])
+        menu.ACTIONS["display.showAllGuides"]()
         self.assertEqual([groomlab.guides_visible(g) for g in both], [True, True])
         self.assertFalse(groomlab.toggle_all_guides())  # any shown: all hidden
         self.assertTrue(groomlab.toggle_all_guides())
         self.assertEqual([groomlab.hair_visible(g) for g in both], [True, True])  # the guides' eye leaves the hair
+        edit()
         menu.ACTIONS["display.hideAllHair"]()
         self.assertEqual([groomlab.hair_visible(g) for g in both], [False, False])
         self.assertEqual([groomlab.guides_visible(g) for g in both], [True, True])
-        cmds.undo()  # one step
-        self.assertEqual([groomlab.hair_visible(g) for g in both], [True, True])
+        the_edit_undoes()
+        self.assertEqual([groomlab.hair_visible(g) for g in both], [False, False])
+        menu.ACTIONS["display.showAllHair"]()
         menu.ACTIONS["display.hideAllHair"]()
         menu.ACTIONS["display.showAllHair"]()
         self.assertEqual([groomlab.hair_visible(g) for g in both], [True, True])
-        menu.ACTIONS["display.hideAllGuides"]()
-        menu.ACTIONS["display.showAllGuides"]()
         self.assertEqual([groomlab.guides_visible(g) for g in both], [True, True])
         cmds.setAttr(other + ".displayHair", lock=True)
         self.assertEqual(sorted(groomlab.set_all_hair_visible(False)), sorted(both))  # a locked one left as it is

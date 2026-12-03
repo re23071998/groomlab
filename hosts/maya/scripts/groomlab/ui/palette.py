@@ -1172,11 +1172,15 @@ class GuideDisplay(widgets.PopupPanel):
             pass
 
     def set_attr(self, attr, value):
+        """One of the popup's settings on the groom: all of them change what the guides' viewport
+        draws (the chips, the width, the points, the colors), so none is an undo step."""
         from maya import cmds
+        from groomlab.base import no_undo
         groom = self.groom()
         if groom:
             try:
-                cmds.setAttr(groom + "." + attr, value)
+                with no_undo():
+                    cmds.setAttr(groom + "." + attr, value)
             except RuntimeError as e:
                 self.owner.status.setText(str(e))
 
@@ -2648,11 +2652,7 @@ class ToolPalette(QtWidgets.QWidget):
                 if not groom or not cmds.objExists(groom) or not groomlab.tubes_visible(groom):
                     return
                 on = False
-            cmds.undoInfo(stateWithoutFlush=False)
-            try:
-                groomlab.set_tubes_visible(groom, on)
-            finally:
-                cmds.undoInfo(stateWithoutFlush=True)
+            groomlab.set_tubes_visible(groom, on)  # (no_undo: display only)
         except RuntimeError:
             return
         self._groom_rows = None

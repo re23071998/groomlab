@@ -255,7 +255,12 @@ def node_actions(self, name):
         show.setObjectName("nodeAction_ShowMesh")
         show.setToolTip("The ToMesh nodes' meshes instead of the strands in the viewport (the groom's displayMesh)")
         show.setChecked(bool(groom) and bool(cmds.getAttr(groom + ".displayMesh")))
-        show.toggled.connect(lambda on: groom and cmds.setAttr(groom + ".displayMesh", bool(on)))
+
+        def show_mesh(on):
+            if groom:
+                with no_undo():  # (what the viewport shows: not an undo step)
+                    cmds.setAttr(groom + ".displayMesh", bool(on))
+        show.toggled.connect(show_mesh)
         buttons.append(show)
 
         def mesh_in_scene():

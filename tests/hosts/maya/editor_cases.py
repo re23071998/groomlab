@@ -3385,7 +3385,12 @@ class GuidesTabTest(unittest.TestCase):
         self.tab.refresh()
         eye = self.eye("primary")
         self.assertEqual(eye.glyph, "eye")
+        width = cmds.getAttr(self.groom + ".guideWidth")
+        cmds.setAttr(self.groom + ".guideWidth", width + 1.0)  # (an edit to undo)
         eye.click()  # hide it
+        self.assertEqual(groomlab.hidden_guide_groups(self.groom), ["primary"])
+        cmds.undo()  # the width's edit, not the eye's (display only)
+        self.assertAlmostEqual(cmds.getAttr(self.groom + ".guideWidth"), width)
         self.assertEqual(groomlab.hidden_guide_groups(self.groom), ["primary"])
         self.events()  # the list again: the row's eye closed
         self.assertEqual(self.eye("primary").glyph, "eyeOff")
@@ -4652,32 +4657,56 @@ class DockableWindowsTest(unittest.TestCase):
             window.groom_picked(window.grooms.findData(self.groom))  # picked: the current groom
             self.assertEqual(groomlab.pinned_groom(), self.groom)
             transform = cmds.listRelatives(self.groom, parent=True)[0]
+            guide_width = cmds.getAttr(self.groom + ".guideWidth")
+
+            def edit():
+                """An undoable edit of the groom, undone after a toggle."""
+                cmds.setAttr(self.groom + ".guideWidth", guide_width + 1.0)
+
             window.visible.setChecked(False)  # the hair's eye hides the hair alone (displayHair), not the node
             self.assertFalse(cmds.getAttr(self.groom + ".displayHair"))
             self.assertTrue(cmds.getAttr(transform + ".visibility"))
             self.assertTrue(cmds.getAttr(self.groom + ".displayGuides"))
             window.visible.setChecked(True)
             self.assertTrue(cmds.getAttr(self.groom + ".displayHair"))
-            # The guides' eye: every guide group of the groom (displayGuides), one undo step.
+            # The guides' eye: every guide group of the groom (displayGuides). What the viewport
+            # shows is not an undo step: the eye's toggle leaves the queue's last edit to undo.
             self.assertTrue(window.guides_eye.isChecked())
+            edit()
             window.guides_eye.setChecked(False)
             self.assertFalse(cmds.getAttr(self.groom + ".displayGuides"))
             self.assertEqual(window.guides_eye.glyph, "guidesOff")
-            cmds.undo()
+            cmds.undo()  # the width's edit, not the eye's
+            self.assertAlmostEqual(cmds.getAttr(self.groom + ".guideWidth"), guide_width)
+            self.assertFalse(cmds.getAttr(self.groom + ".displayGuides"))
+            window.guides_eye.setChecked(True)
             self.assertTrue(cmds.getAttr(self.groom + ".displayGuides"))
-            window.fill_grooms(groomlab.active_groom())  # (the tick's: the eye follows)
-            self.assertTrue(window.guides_eye.isChecked())
-            # The frozen eye: the guides carrying the freeze mask (displayFrozenGuides), one undo
-            # step; the guides' own eye leaves it be.
+            # The frozen eye: the guides carrying the freeze mask (displayFrozenGuides), no undo
+            # step either; the guides' own eye leaves it be.
             self.assertTrue(window.frozen_eye.isChecked())
+            edit()
             window.frozen_eye.setChecked(False)
             self.assertFalse(cmds.getAttr(self.groom + ".displayFrozenGuides"))
             self.assertTrue(cmds.getAttr(self.groom + ".displayGuides"))
             self.assertEqual(window.frozen_eye.glyph, "frozenOff")
             cmds.undo()
+            self.assertAlmostEqual(cmds.getAttr(self.groom + ".guideWidth"), guide_width)
+            self.assertFalse(cmds.getAttr(self.groom + ".displayFrozenGuides"))
+            window.frozen_eye.setChecked(True)
             self.assertTrue(cmds.getAttr(self.groom + ".displayFrozenGuides"))
-            window.fill_grooms(groomlab.active_groom())
-            self.assertTrue(window.frozen_eye.isChecked())
+            # The guides' arrow: how they draw (Parts, Flow, Instances, Width, Points, Colors,
+            # Smoothed, On top, Highlight), every setting viewport-only: none an undo step.
+            popup = window.display_popup
+            edit()
+            popup.chips["displayParts"].setChecked(True)
+            self.assertTrue(cmds.getAttr(self.groom + ".displayParts"))
+            cmds.undo()
+            self.assertAlmostEqual(cmds.getAttr(self.groom + ".guideWidth"), guide_width)
+            self.assertTrue(cmds.getAttr(self.groom + ".displayParts"))  # (not undone: no step)
+            popup.chips["displayParts"].setChecked(False)
+            popup.set_attr("guideWidth", guide_width + 0.5)
+            self.assertAlmostEqual(cmds.getAttr(self.groom + ".guideWidth"), guide_width + 0.5)
+            popup.set_attr("guideWidth", guide_width)
             # Shift+click (or the right-click menu): every groom in the scene.
             other = groomlab.create_groom(cmds.polySphere(name="otherHead")[0], name="otherGroom")
             window._every_groom = lambda: True
@@ -4709,10 +4738,15 @@ class DockableWindowsTest(unittest.TestCase):
             self.assertEqual([a.text() for a in frozen_menu.actions()], ["Highlight Hidden Guides"])
             frozen_menu.aboutToShow.emit()
             self.assertTrue(frozen_menu.actions()[0].isChecked())
+            edit()  # (the option, like the eye, is no undo step)
             frozen_menu.actions()[0].trigger()
             self.assertFalse(cmds.getAttr(groom + ".highlightHiddenGuides"))
             frozen_menu.aboutToShow.emit()
             self.assertFalse(frozen_menu.actions()[0].isChecked())
+            cmds.undo()  # the width's edit, not the option's
+            self.assertAlmostEqual(cmds.getAttr(groom + ".guideWidth"), guide_width)
+            self.assertFalse(cmds.getAttr(groom + ".highlightHiddenGuides"))
+            frozen_menu.aboutToShow.emit()
             frozen_menu.actions()[0].trigger()
             self.assertTrue(cmds.getAttr(groom + ".highlightHiddenGuides"))
             groomlab.set_current_groom(None)  # no current groom: the selected one leads

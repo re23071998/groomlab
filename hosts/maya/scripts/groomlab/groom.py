@@ -556,7 +556,8 @@ def list_grooms():
 # ---------------------------------------------------------------------------
 # Showing and hiding in the viewport: the hair (displayHair), the guides (displayGuides), the frozen
 # guides (displayFrozenGuides) and the tubes (displayTubes), one or every groom. Viewport toggles:
-# renders and exports draw the hair whatever they say.
+# renders and exports draw the hair whatever they say, and these setters leave the undo queue as
+# they find it (no_undo: what the viewport shows is not an edit).
 
 
 def hair_visible(groom):
@@ -566,8 +567,10 @@ def hair_visible(groom):
 
 
 def set_hair_visible(groom, on):
-    """Show or hide the groom's hair in the viewport (displayHair; its guides stay), one undo step."""
-    cmds.setAttr(groom + ".displayHair", bool(on))
+    """Show or hide the groom's hair in the viewport (displayHair; its guides stay). Not an undo
+    step: it changes what the viewport shows, not the groom."""
+    with no_undo():
+        cmds.setAttr(groom + ".displayHair", bool(on))
 
 
 def guides_visible(groom):
@@ -577,8 +580,10 @@ def guides_visible(groom):
 
 
 def set_guides_visible(groom, on):
-    """Show or hide every guide group of the groom (displayGuides), one undo step."""
-    cmds.setAttr(groom + ".displayGuides", bool(on))
+    """Show or hide every guide group of the groom (displayGuides). Not an undo step (the eyes
+    toggle what the viewport shows)."""
+    with no_undo():
+        cmds.setAttr(groom + ".displayGuides", bool(on))
 
 
 def tubes_visible(groom):
@@ -588,15 +593,16 @@ def tubes_visible(groom):
 
 
 def set_tubes_visible(groom, on):
-    """Show or hide the groom's tubes with every tool (displayTubes), one undo step."""
-    cmds.setAttr(groom + ".displayTubes", bool(on))
+    """Show or hide the groom's tubes with every tool (displayTubes). Not an undo step."""
+    with no_undo():
+        cmds.setAttr(groom + ".displayTubes", bool(on))
 
 
 def set_all_hair_visible(on):
     """Show or hide every groom's hair in the viewport (GroomLab > Display; Shift+click the Groom
-    Tools' eye), one undo step. Returns the grooms."""
+    Tools' eye). Not an undo step. Returns the grooms."""
     grooms = list_grooms()
-    with undo_chunk("%s all hair" % ("show" if on else "hide")):
+    with no_undo():
         for groom in grooms:
             try:
                 if hair_visible(groom) != bool(on):
@@ -607,10 +613,10 @@ def set_all_hair_visible(on):
 
 
 def set_all_tubes_visible(on):
-    """Show or hide every groom's tubes (Shift+click the Groom Tools' tubes eye), one undo step.
+    """Show or hide every groom's tubes (Shift+click the Groom Tools' tubes eye). Not an undo step.
     Returns the grooms."""
     grooms = list_grooms()
-    with undo_chunk("%s all tubes" % ("show" if on else "hide")):
+    with no_undo():
         for groom in grooms:
             try:
                 if tubes_visible(groom) != bool(on):
@@ -622,9 +628,9 @@ def set_all_tubes_visible(on):
 
 def set_all_guides_visible(on):
     """Show or hide every groom's guides (GroomLab > Display; Shift+click the Groom Tools' guides
-    eye), one undo step. Returns the grooms."""
+    eye). Not an undo step. Returns the grooms."""
     grooms = list_grooms()
-    with undo_chunk("%s all guides" % ("show" if on else "hide")):
+    with no_undo():
         for groom in grooms:
             try:
                 if guides_visible(groom) != bool(on):
@@ -650,15 +656,17 @@ def frozen_guides_visible(groom):
 
 def set_frozen_guides_visible(groom, on):
     """Show or hide the groom's frozen guides in the viewport (displayFrozenGuides: the guides
-    carrying the freeze mask draw nothing, their curves, dots and tube surfaces), one undo step."""
-    cmds.setAttr(groom + ".displayFrozenGuides", bool(on))
+    carrying the freeze mask draw nothing, their curves, dots and tube surfaces). Not an undo
+    step."""
+    with no_undo():
+        cmds.setAttr(groom + ".displayFrozenGuides", bool(on))
 
 
 def set_all_frozen_guides_visible(on):
-    """Show or hide every groom's frozen guides (Shift+click the Groom Tools' frozen eye), one undo
-    step. Returns the grooms."""
+    """Show or hide every groom's frozen guides (Shift+click the Groom Tools' frozen eye). Not an
+    undo step. Returns the grooms."""
     grooms = list_grooms()
-    with undo_chunk("%s all frozen guides" % ("show" if on else "hide")):
+    with no_undo():
         for groom in grooms:
             try:
                 if frozen_guides_visible(groom) != bool(on):
@@ -677,8 +685,9 @@ def highlight_hidden_guides(groom):
 
 def set_highlight_hidden_guides(groom, on):
     """Outline the frozen guides the frozen eye hides, too, or the guides drawn alone
-    (highlightHiddenGuides), one undo step."""
-    cmds.setAttr(groom + ".highlightHiddenGuides", bool(on))
+    (highlightHiddenGuides, the frozen eye's menu). Not an undo step."""
+    with no_undo():
+        cmds.setAttr(groom + ".highlightHiddenGuides", bool(on))
 
 
 def lock_groom(groom, locked=True):
