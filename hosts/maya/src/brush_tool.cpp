@@ -893,6 +893,13 @@ public:
         const MObject node = c_.shape_->thisMObject();
         return MPlug(node, GroomShape::aDisplayGuides).asBool() && MPlug(node, GroomShape::aGuideHighlight).asBool();
     }
+    // The frozen guides the frozen eye hides draw a hover outline too (the freeze painter's: it would
+    // unfreeze them) while the eye shows them or its Highlight Hidden is on.
+    bool outlinesHiddenGuides() override {
+        const MObject node = c_.shape_->thisMObject();
+        return MPlug(node, GroomShape::aDisplayFrozenGuides).asBool() ||
+               MPlug(node, GroomShape::aHighlightHiddenGuides).asBool();
+    }
     std::string mixedView() override { return MPlug(c_.shape_->thisMObject(), GroomShape::aMixedView).asString().asChar(); }
     int guideSmoothing() override { return MPlug(c_.shape_->thisMObject(), GroomShape::aGuideSmoothing).asInt(); }
     bool shotSculpt() override { return plug("shotSculpt").asBool(); }

@@ -1511,11 +1511,20 @@ std::vector<std::vector<Vec3f>> BrushTool::affectedLines(StrokeHost& host, const
         }
         return false;
     };
+    // The frozen guides the frozen eye hides (the guides' "freeze" layer, as the builder skips them)
+    // outline only where the host keeps them (outlinesHiddenGuides: the frozen eye's Highlight Hidden).
+    const bool outlinesHidden = host.outlinesHiddenGuides();
+    const bool anyFrozen = h->hasAttributes() && !outlinesHidden;
+    auto hiddenFrozen = [&](const HierarchyGuide& g) {
+        if (!anyFrozen) return false;
+        float frozen = 0.0f;
+        return h->effectiveAttribute(g, "freeze", &frozen) && frozen >= 0.5f;
+    };
     if (!view.projection.valid()) {
         hover_.reset();
         for (const HierarchyGuide* g : brushableGuides(host, *h)) {
             if (lines.size() > 4000) break;  // a hint, not a full redraw
-            if (!touched(*g)) continue;
+            if (hiddenFrozen(*g) || !touched(*g)) continue;
             lines.push_back(smoothPolyline(g->points.data(), g->points.size(), smoothing));
         }
         return lines;
@@ -1526,7 +1535,8 @@ std::vector<std::vector<Vec3f>> BrushTool::affectedLines(StrokeHost& host, const
     std::uint64_t filter = hashString(hashCombine(hash64(0x40E3), static_cast<std::uint64_t>(static_cast<std::int64_t>(b.level))), b.group);
     for (const std::string& name : hidden) filter = hashString(filter, name);
     filter = hashCombine(filter, (b.propagate ? 1u : 0u) | (settings.selectedOnly ? 2u : 0u) |
-                                     (b.mode == BrushMode::Attribute && b.attribute == b.freeze ? 4u : 0u));
+                                     (b.mode == BrushMode::Attribute && b.attribute == b.freeze ? 4u : 0u) |
+                                     (outlinesHidden ? 0u : 8u));
     filter = hashString(filter, b.freeze);
     if (settings.selectedOnly) {
         filter = hashFloat(filter, softRadius);
@@ -1542,6 +1552,12 @@ std::vector<std::vector<Vec3f>> BrushTool::affectedLines(StrokeHost& host, const
         hover_->hierarchyVersion = version;
         hover_->filter = filter;
         hover_->guides = brushableGuides(host, *h);
+        if (anyFrozen) {  // the hidden guides draw no outline: leave them out of the cached list
+            auto& guides = hover_->guides;
+            guides.erase(std::remove_if(guides.begin(), guides.end(),
+                                        [&](const HierarchyGuide* g) { return hiddenFrozen(*g); }),
+                         guides.end());
+        }
     }
     HoverCache& hover = *hover_;
     if (!hover.grid || hover.view != view.projection.hash()) {

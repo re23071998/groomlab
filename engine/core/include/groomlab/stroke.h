@@ -495,6 +495,10 @@ public:
     // shown (their eye) and its guides display's Highlight on (DisplaySettings::guideHighlight).
     // Strokes shape the guides all the same.
     virtual bool highlightsGuides() { return true; }
+    // Whether the hover outline draws the frozen guides the frozen eye hides (DisplaySettings::
+    // frozenGuides off) too: a freeze painter outlines the frozen guides it would unfreeze. Off, only
+    // the guides drawn are outlined (the frozen eye's Highlight Hidden).
+    virtual bool outlinesHiddenGuides() { return true; }
     // Shot sculpting: strokes reshape the groom as shown and record a corrective at this time.
     virtual bool shotSculpt() { return false; }
     virtual double seconds() { return 0.0; }
@@ -550,6 +554,7 @@ public:
     float softSelectRadius() override { return softRadius_; }
     std::set<std::string> hiddenGroups() override { return hidden_; }
     bool highlightsGuides() override { return highlights_; }
+    bool outlinesHiddenGuides() override { return outlinesHidden_; }
     std::string mixedView() override { return mixedView_; }
     int guideSmoothing() override { return smoothing_; }
     bool shotSculpt() override { return shot_; }
@@ -577,6 +582,7 @@ public:
     }
     void setHiddenGroups(std::set<std::string> groups) { hidden_ = std::move(groups); }
     void setHighlightsGuides(bool on) { highlights_ = on; }  // the guides shown and Highlight on
+    void setOutlinesHiddenGuides(bool on) { outlinesHidden_ = on; }  // the frozen eye's Highlight Hidden
     void setMixedView(std::string view) { mixedView_ = std::move(view); }  // the Tube hierarchy's Mixed view (display.h MixedView)
     void setGuideSmoothing(int smoothing) { smoothing_ = smoothing; }
     void setShotSculpt(bool on, double seconds = 0.0, long frame = 0, std::string layer = {});
@@ -607,6 +613,7 @@ private:
     double seconds_ = 0.0;
     long frame_ = 0;
     std::string shotLayer_;
+    bool outlinesHidden_ = true;  // the frozen guides the frozen eye hides get the hover outline
     std::map<int, float> weights_;
     std::map<std::string, std::shared_ptr<TexturePaint>> paints_;
     std::vector<StrokeEdit> done_, undone_;

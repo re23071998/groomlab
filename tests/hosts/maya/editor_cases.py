@@ -4701,6 +4701,20 @@ class DockableWindowsTest(unittest.TestCase):
             self.assertIn("Shift+click", window.guides_eye.toolTip())
             cmds.delete(cmds.listRelatives(other, parent=True), "otherHead")
             cmds.select(self.groom)
+            # The frozen eye's right-click menu: Highlight Hidden, the freeze painter's outline of the
+            # frozen guides the eye hides; its check is read from the groom as the menu opens.
+            groom = groomlab.active_groom()
+            self.assertEqual(groom, self.groom)
+            frozen_menu = window.frozen_eye.eye_menu
+            self.assertEqual([a.text() for a in frozen_menu.actions()], ["Highlight Hidden Guides"])
+            frozen_menu.aboutToShow.emit()
+            self.assertTrue(frozen_menu.actions()[0].isChecked())
+            frozen_menu.actions()[0].trigger()
+            self.assertFalse(cmds.getAttr(groom + ".highlightHiddenGuides"))
+            frozen_menu.aboutToShow.emit()
+            self.assertFalse(frozen_menu.actions()[0].isChecked())
+            frozen_menu.actions()[0].trigger()
+            self.assertTrue(cmds.getAttr(groom + ".highlightHiddenGuides"))
             groomlab.set_current_groom(None)  # no current groom: the selected one leads
             self.assertIsNone(groomlab.pinned_groom())
             self.assertEqual(groomlab.active_groom(), self.groom)

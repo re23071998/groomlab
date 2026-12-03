@@ -629,6 +629,56 @@ TEST(Stroke, PickLevelAndHover) {
     EXPECT_EQ(tool.affectedLines(*g.host, view, x, y).size(), 1u);
 }
 
+TEST(Stroke, TheFreezePainterLeavesOutTheFrozenGuidesTheFrozenEyeHides) {
+    // The frozen eye's Highlight Hidden off (StrokeHost::outlinesHiddenGuides): a freeze painter
+    // outlines the frozen guides it would unfreeze, so with the option off the guides the frozen eye
+    // hides draw no outline; the guides drawn keep theirs.
+    Groom g(40);
+    const ToolView view = frontView();
+    BrushTool tool;
+    tool.settings.setMode("paint");  // the Freeze tool: Paint on the guides' freeze mask
+    tool.settings.brush.attribute = "freeze";
+    tool.settings.brush.value = 1.0f;
+    tool.settings.brush.strength = 1.0f;
+    tool.settings.brush.hardness = 1.0f;
+    tool.settings.paintKind = "guides";
+    tool.settings.screenRadius = 2000.0f;  // every guide on screen, in one stroke
+    const auto path = screenLine(view, Vec3f(-0.3f, 0.9f, 0.5f).normalized(), Vec3f(0.3f, 0.9f, 0.5f).normalized(), 8);
+    ASSERT_TRUE(tool.stroke(*g.host, view, path, 1.0f, 0u));
+    const std::shared_ptr<const GuideHierarchy> h = g.session->hierarchy();
+    for (const HierarchyGuide& guide : h->guides()) ASSERT_TRUE(frozenGuide(*h, guide)) << "the stroke froze every guide";
+    // A guide's tip under the circle: the freeze painter would unfreeze it, so it is outlined...
+    tool.settings.screenRadius = 60.0f;
+    const HierarchyGuide& under = h->guides()[h->guides().size() / 2];
+    float x = 0, y = 0;
+    view.project(under.points.back(), x, y);
+    EXPECT_FALSE(tool.affectedLines(*g.host, view, x, y).empty());
+    // ... until the frozen eye's Highlight Hidden off: the guides drawn alone are outlined.
+    g.host->setOutlinesHiddenGuides(false);
+    EXPECT_TRUE(tool.affectedLines(*g.host, view, x, y).empty());
+    // A guide unfrozen again keeps its outline, and only it, while the option is off.
+    g.host->paintSelection({under.id}, true);
+    EXPECT_EQ(tool.affectedLines(*g.host, view, x, y).size(), 1u);
+    // On again: the frozen guides under the circle are outlined too, away from the unfrozen one.
+    const HierarchyGuide* frozen = nullptr;
+    float fx = 0, fy = 0;
+    for (const HierarchyGuide& guide : h->guides()) {
+        float gx = 0, gy = 0;
+        if (guide.id != under.id && view.project(guide.points.back(), gx, gy) && std::hypot(gx - x, gy - y) > 120.0f) {
+            frozen = &guide;
+            fx = gx;
+            fy = gy;
+            break;
+        }
+    }
+    ASSERT_NE(frozen, nullptr);
+    EXPECT_TRUE(tool.affectedLines(*g.host, view, fx, fy).empty());  // the frozen guide: no outline off
+    g.host->setOutlinesHiddenGuides(true);
+    EXPECT_FALSE(tool.affectedLines(*g.host, view, fx, fy).empty());  // outlined on
+    g.host->setOutlinesHiddenGuides(false);
+    EXPECT_TRUE(tool.affectedLines(*g.host, view, fx, fy).empty());
+}
+
 // Clone (issue 91): the guides under the circle and the guides under them.
 std::size_t withDescendants(const GuideHierarchy& h, const std::vector<GuideId>& tops) {
     std::size_t n = 0;

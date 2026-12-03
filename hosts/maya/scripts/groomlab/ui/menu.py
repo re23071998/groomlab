@@ -2225,6 +2225,15 @@ def show_all(what, on):
     return grooms
 
 
+def highlight_hidden_guides(on):
+    """The Groom Tools' frozen eye's right-click menu: the brushes' hover outline draws the frozen
+    guides the frozen eye hides (`on`), or only the guides drawn (the current groom's), one undo step."""
+    import groomlab
+    groom = groomlab.active_groom()
+    if groom:
+        groomlab.set_highlight_hidden_guides(groom, on)
+
+
 def install_hotkeys():
     """GroomLab > Install GroomLab Hotkeys: the GroomLab hotkey set, and a small window (not a dialog)
     listing what it changed: the set switched to and each key it rebound."""
@@ -2324,6 +2333,7 @@ ACTIONS = {
     "display.hideAllHair": lambda: show_all("hair", False),
     "display.showAllGuides": lambda: show_all("guides", True),
     "display.hideAllGuides": lambda: show_all("guides", False),
+    "display.frozenHighlight": highlight_hidden_guides,
     "review.heatmap": toggle_density_heatmap,
     "review.hud": toggle_hud,
     "review.turntable": make_turntable,

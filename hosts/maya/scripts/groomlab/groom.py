@@ -668,6 +668,19 @@ def set_all_frozen_guides_visible(on):
     return grooms
 
 
+def highlight_hidden_guides(groom):
+    """Whether the brushes' hover outline draws the frozen guides the frozen eye hides, too
+    (highlightHiddenGuides; the frozen eye's Highlight Hidden): a freeze painter outlines the frozen
+    guides it would unfreeze, so with this off only the guides drawn are outlined."""
+    return bool(cmds.getAttr(groom + ".highlightHiddenGuides"))
+
+
+def set_highlight_hidden_guides(groom, on):
+    """Outline the frozen guides the frozen eye hides, too, or the guides drawn alone
+    (highlightHiddenGuides), one undo step."""
+    cmds.setAttr(groom + ".highlightHiddenGuides", bool(on))
+
+
 def lock_groom(groom, locked=True):
     """A locked groom ignores brushes and part strokes (finished work stays finished)."""
     cmds.setAttr(groom + ".locked", bool(locked))

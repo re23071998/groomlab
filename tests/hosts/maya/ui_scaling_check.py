@@ -306,7 +306,8 @@ def main():
                 ("menu.ACTIONS", menu.ACTIONS, None,
                  (ids("menus/main", studioPresets="studio.preset") - theme_ids)
                  | ids("palette/output", "menus/output.import", "menus/output.export", "menus/output.render",
-                       "menus/output.studio", "palette/header/visible/items", "palette/header/guides/items")),
+                       "menus/output.studio", "palette/header/visible/items", "palette/header/guides/items",
+                       "palette/header/frozen/items")),
                 ("widgets.theme_actions", widgets.theme_actions(), None, theme_ids),
                 ("ToolPalette.ACTIONS", palette.ToolPalette.ACTIONS, tools,
                  ids("palette/header/more/items", "lists/parts/bar", "lists/parts/mirror", "lists/flow/mirror",

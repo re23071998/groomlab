@@ -1279,6 +1279,7 @@ class ToolPalette(QtWidgets.QWidget):
         self.frozen_eye = self.header_button("frozen", header["frozen"]["tip"], checkable=True)
         self.frozen_eye.setObjectName("frozenVisible")
         self.frozen_eye.toggled.connect(self.frozen_visibility)
+        self.eye_menu(self.frozen_eye, header["frozen"].get("items", []), checked=self.frozen_highlight_checked)
         self.header_icons = {}
         graph = self.header_button(None, header["graph"]["tip"])
         t = theme.current()
@@ -1983,12 +1984,16 @@ class ToolPalette(QtWidgets.QWidget):
         return button
 
     @staticmethod
-    def eye_menu(button, items):
-        """An eye's right-click menu: the GroomLab menu's Show / Hide All (palette.json's header items)."""
+    def eye_menu(button, items, checked=None):
+        """An eye's right-click menu: the GroomLab menu's Show / Hide All (palette.json's header items),
+        and any checkable option's state (`checked(item)`) read each time the menu opens."""
         from groomlab.ui import menu
         popup = QtWidgets.QMenu(button)
-        widgets.fill_menu(popup, items, definitions.binder(menu.ACTIONS))
+        actions = widgets.fill_menu(popup, items, definitions.binder(menu.ACTIONS), checked=checked)
         popup.setToolTipsVisible(True)
+        if checked is not None:
+            options = [e for e in definitions.resolve(items) if e.get("kind") == "action" and e.get("checkable")]
+            popup.aboutToShow.connect(lambda: [actions[e["id"]].setChecked(bool(checked(e))) for e in options])
         button.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         button.customContextMenuRequested.connect(lambda pos: popup.exec_(button.mapToGlobal(pos)))
         button.eye_menu = popup  # kept (an unowned QMenu is garbage-collected)
@@ -2667,6 +2672,12 @@ class ToolPalette(QtWidgets.QWidget):
         """The frozen eye: show or hide the current groom's frozen guides (its displayFrozenGuides;
         Shift+click: every groom's frozen guides)."""
         self._eye("frozen", on, groomlab.set_frozen_guides_visible)
+
+    def frozen_highlight_checked(self, _item):
+        """The frozen eye's Highlight Hidden (its right-click menu): the current groom's (a new
+        groom's: on)."""
+        groom = groomlab.active_groom()
+        return groomlab.highlight_hidden_guides(groom) if groom else True
 
     def apply_isolation(self):
         groom = self.groom()
