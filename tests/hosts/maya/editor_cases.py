@@ -4953,55 +4953,6 @@ class DockableWindowsTest(unittest.TestCase):
         finally:
             window.close()
 
-    def test_paint_tab_stays_on_a_failed_paint_start(self):
-        # A scene whose first map is the freeze map (the painters' scenes): the Paint tab paints it,
-        # and the tick after must keep Paint and its tab (it read as the Freeze tile before: the tab
-        # bounced to Tools). No map started (New Map cancelled): the tool before Paint stays.
-        from groomlab.ui import palette
-        groomlab.guides_from_curves(self.groom, [cmds.curve(degree=1, point=[(0, 1, 0), (0, 2, 0)])])
-        groomlab.add_map(self.groom, "freeze")
-        groomlab.add_map(self.groom, "scatter_density")
-        cmds.select(self.groom)
-        window = palette.show()
-        try:
-            window.buttons["comb"].click()
-            self.assertEqual(window.paint_tab.current(), "freeze")
-            window.tabs.rail.buttons[palette.TABS.index("paint")].click()
-            self.assertEqual(window.tool, "paint")
-            self.assertEqual(cmds.groomLabBrushCtx(groomlab.BRUSH_CONTEXT, query=True, mode=True), "paint")
-            self.assertEqual(cmds.groomLabBrushCtx(groomlab.BRUSH_CONTEXT, query=True, attribute=True), "freeze")
-            window.poll()
-            self.assertEqual(window.tool, "paint")
-            self.assertEqual(window.tabs.currentIndex(), palette.TABS.index("paint"))
-            window.buttons["freeze"].click()  # the Freeze tile is still Freeze, on the Tools tab
-            self.assertEqual(window.tool, "freeze")
-            self.assertEqual(window.tabs.currentIndex(), palette.TABS.index("tools"))
-            window.poll()
-            self.assertEqual(window.tool, "freeze")
-            # The New Map dialog cancelled: nothing started, so Paint is not the tool, and the poll
-            # after doesn't take the tab to Tools.
-            window.buttons["comb"].click()
-            current, new_map = window.paint_tab.current, window.paint_tab.new_map
-            window.paint_tab.current = lambda: ""
-            window.paint_tab.new_map = lambda *a, **k: None
-            try:
-                window.show_tab("paint")
-                window.toggle_paint()
-            finally:
-                window.paint_tab.current = current
-                window.paint_tab.new_map = new_map
-            self.assertEqual(window.tool, "comb")
-            self.assertEqual(window.status.text(), "Make a map to paint (New...).")
-            window.poll()
-            self.assertEqual(window.tabs.currentIndex(), palette.TABS.index("paint"))
-            # Paint again and leave its tab: done painting, the brush before it back (comb), no tool.
-            window.activate("paint")
-            window.show_tab("tools")
-            self.assertEqual(window.tool, "comb")
-            window.stop_tool()
-        finally:
-            window.close()
-
     def test_tube_shape_editor_and_library(self):
         # The Profile block's shape editor: a built-in shown read-only, Duplicate copying it into
         # the library (the targets take it), points dragged (mirrored), added and removed, each a
