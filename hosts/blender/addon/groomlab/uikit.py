@@ -82,7 +82,7 @@ def _linear_rgba(c, alpha=1.0):
 # categories): the guide tools share paint's color.
 TOOL_GROUPS = {
     "create": ("place", "draw", "roots", "clone", "part", "flow"),
-    "shape": ("comb", "slide", "smooth", "lift", "twist", "attract", "shape"),
+    "shape": ("comb", "comba", "slide", "smooth", "lift", "twist", "attract", "shape"),
     "trim": ("cut", "length", "lengths", "erase"),
     "paint": ("paint", "freeze", "invert", "unfreeze", "select"),
 }

@@ -15,7 +15,7 @@ namespace groomlab {
 
 TEST(BrushCatalog, EveryToolOnceInCategoryOrder) {
     const std::vector<BrushEntry>& catalog = brushCatalog();
-    ASSERT_EQ(catalog.size(), 20u);
+    ASSERT_EQ(catalog.size(), 21u);
     std::set<std::string> ids;
     int lastCategory = -1;
     for (std::size_t i = 0; i < catalog.size(); ++i) {
@@ -71,7 +71,7 @@ TEST(BrushCatalog, EveryToolOnceInCategoryOrder) {
 
 TEST(BrushCatalog, EveryStrokeToolModeIsListedWithItsSettings) {
     // Every mode the stroke tools take is in the catalog, and the hosts' own tools too.
-    for (const char* mode : {"comb", "smooth", "lift", "length", "shape", "paint", "cut", "twist", "attract", "erase",
+    for (const char* mode : {"comb", "comba", "smooth", "lift", "length", "shape", "paint", "cut", "twist", "attract", "erase",
                              "slide", "place", "draw", "clone", "part", "flow", "lengths", "roots"}) {
         const BrushEntry* e = brushEntry(mode);
         ASSERT_TRUE(e) << mode;
@@ -80,6 +80,17 @@ TEST(BrushCatalog, EveryStrokeToolModeIsListedWithItsSettings) {
         EXPECT_NO_THROW(s.setMode(mode)) << mode;
         EXPECT_EQ(s.modeName(), mode) << mode;
     }
+    // Comb A: Comb's stroke, its Ctrl+Shift editing the freeze mask instead of painting the selection.
+    BrushToolSettings comba;
+    comba.setMode("comba");
+    EXPECT_EQ(comba.brush.mode, BrushMode::Comb);
+    EXPECT_TRUE(comba.freezeOnCtrlShift);
+    EXPECT_EQ(brushEntry("comba")->category, BrushCategory::Shape);
+    EXPECT_EQ(brushEntry("comba")->label, "Comb A");
+    EXPECT_EQ(brushEntry("comba")->order, brushEntry("comb")->order + 1);
+    EXPECT_EQ(brushEntry("comba")->icon, "comba");
+    comba.setMode("comb");
+    EXPECT_FALSE(comba.freezeOnCtrlShift) << "Comb keeps painting the selection";
     EXPECT_TRUE(brushEntry("select"));
     EXPECT_TRUE(brushEntry("freeze"));
     // Straighten: still a mode (scripts), and what Smooth runs with its chip on.
@@ -192,7 +203,7 @@ TEST(BrushCatalog, TheCorrectivesTabShowsTheToolsThatRecordIntoACorrective) {
     for (const BrushEntry& e : brushCatalog()) {
         if (e.corrective) on.insert(e.id);
     }
-    EXPECT_EQ(on, (std::set<std::string>{"comb", "slide", "smooth", "lift", "twist", "attract", "cut", "length", "select"}));
+    EXPECT_EQ(on, (std::set<std::string>{"comb", "comba", "slide", "smooth", "lift", "twist", "attract", "cut", "length", "select"}));
 }
 
 }  // namespace groomlab

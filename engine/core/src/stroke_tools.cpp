@@ -42,6 +42,13 @@ std::array<float, 3> brushHoverColor(const BrushToolSettings& s) {
 }
 
 void BrushToolSettings::setMode(const std::string& name) {
+    freezeOnCtrlShift = false;
+    if (name == "comba") {  // Comb's stroke, Ctrl+Shift on the freeze mask (BrushTool)
+        brush.mode = BrushMode::Comb;
+        freezeOnCtrlShift = true;
+        tool = Tool::Brush;
+        return;
+    }
     if (name == "place" || name == "draw" || name == "part" || name == "flow" || name == "lengths" || name == "roots" ||
         name == "clone") {
         tool = name == "place" ? Tool::Place
@@ -67,6 +74,7 @@ std::string BrushToolSettings::modeName() const {
     if (tool == Tool::Lengths) return "lengths";
     if (tool == Tool::Roots) return "roots";
     if (tool == Tool::Clone) return "clone";
+    if (freezeOnCtrlShift && brush.mode == BrushMode::Comb) return "comba";
     if (brush.mode == BrushMode::Attribute && brush.attribute == "clump") return "clump";
     return brushModeName(brush.mode);
 }

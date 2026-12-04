@@ -389,6 +389,12 @@ bool unfreezeAll(GuideHierarchy& hierarchy, const std::string& freeze = "freeze"
 // The frozen guides unfrozen and the rest frozen: each guide's freeze value v becomes 1 - v (a guide
 // without one counts as 0, so with nothing frozen every guide freezes). False without guides.
 bool invertFrozen(GuideHierarchy& hierarchy, const std::string& freeze = "freeze");
+// Every guide frozen: each one the layer leaves unfrozen (its value, or the one it inherits, under
+// 0.5) gets its own value 1. False when every guide was frozen already.
+bool freezeAll(GuideHierarchy& hierarchy, const std::string& freeze = "freeze");
+// The guides `picked` (unknown IDs skipped) and those under them: each family's freeze flipped from
+// what the picked guide effectively has (frozen: 0, not: 1). False when none changed.
+bool toggleFrozen(GuideHierarchy& hierarchy, const std::vector<GuideId>& picked, const std::string& freeze = "freeze");
 // The hidden guides shown and the shown ones hidden (kHiddenLayer), by what shows: a guide hidden
 // through its parent (inherited) shows after, as its parent does. False without guides.
 bool invertHidden(GuideHierarchy& hierarchy);

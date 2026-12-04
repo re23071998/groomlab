@@ -17,7 +17,7 @@ SHIPPED_ALPHAS = _shipped_dir("alphas")
 groomlab_core.set_shipped_brush_alpha_dir(SHIPPED_ALPHAS)
 
 
-BRUSH_MODES = ("comb", "slide", "smooth", "straighten", "lift", "twist", "attract", "length", "cut", "shape", "erase", "paint", "clump", "place", "draw", "clone", "part", "flow", "lengths", "roots")
+BRUSH_MODES = ("comb", "comba", "slide", "smooth", "straighten", "lift", "twist", "attract", "length", "cut", "shape", "erase", "paint", "clump", "place", "draw", "clone", "part", "flow", "lengths", "roots")
 # What the Shape brush paints on the guides' tubes (tube guides).
 TUBE_CHANNELS = ("width", "flatness", "twist")
 BRUSH_CONTEXT = "groomLabBrushCtx1"

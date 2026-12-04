@@ -43,7 +43,7 @@ from make_icons import DESIGNED_ICONS  # noqa: E402 (the two-tone tool designs)
 
 ICON_GROUPS = {
     "create": ("place", "draw", "part", "flow"),
-    "shape": ("comb", "slide", "smooth", "lift", "twist", "attract", "shape"),  # "shape": the Tube brush
+    "shape": ("comb", "comba", "slide", "smooth", "lift", "twist", "attract", "shape"),  # "shape": the Tube brush
     "trim": ("cut", "length", "lengths", "erase"),
     "paint": ("paint", "freeze", "invert", "unfreeze", "select"),
 }

@@ -1708,6 +1708,49 @@ bool invertFrozen(GuideHierarchy& h, const std::string& freeze) {
     return true;
 }
 
+bool freezeAll(GuideHierarchy& h, const std::string& freeze) {
+    std::vector<GuideId> thawed;
+    for (const HierarchyGuide& g : h.guides()) {
+        float v = 0.0f;
+        if (!(h.effectiveAttribute(g, freeze, &v) && v >= 0.5f)) thawed.push_back(g.id);
+    }
+    for (const GuideId id : thawed) h.setAttribute(id, freeze, 1.0f);
+    return !thawed.empty();
+}
+
+bool toggleFrozen(GuideHierarchy& h, const std::vector<GuideId>& picked, const std::string& freeze) {
+    std::unordered_map<GuideId, std::vector<GuideId>> children;
+    for (const HierarchyGuide& g : h.guides()) {
+        if (g.isChild()) children[g.parent].push_back(g.id);
+    }
+    // What each pick flips its family to, read from the state before the stroke changed any of it
+    // (a pick inside another pick's family is no second flip).
+    std::vector<std::pair<GuideId, float>> flipped;
+    for (const GuideId id : picked) {
+        const HierarchyGuide* g = h.guide(id);
+        if (!g) continue;
+        float v = 0.0f;
+        const bool frozen = h.effectiveAttribute(*g, freeze, &v) && v >= 0.5f;
+        flipped.emplace_back(id, frozen ? 0.0f : 1.0f);
+    }
+    bool changed = false;
+    for (const auto& [top, value] : flipped) {
+        std::vector<GuideId> family{top};
+        for (std::size_t i = 0; i < family.size(); ++i) {
+            const auto it = children.find(family[i]);
+            if (it != children.end()) family.insert(family.end(), it->second.begin(), it->second.end());
+        }
+        for (const GuideId id : family) {
+            const HierarchyGuide* g = h.guide(id);
+            if (!g) continue;
+            const auto it = g->attributes.find(freeze);
+            if (it == g->attributes.end() || it->second != value) changed = true;
+            h.setAttribute(id, freeze, value);
+        }
+    }
+    return changed;
+}
+
 bool invertHidden(GuideHierarchy& h) {
     if (h.guides().empty()) return false;
     std::vector<std::pair<GuideId, float>> values;

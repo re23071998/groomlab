@@ -3283,7 +3283,7 @@ bool runToolCommandIn(Session& s, ToolState& t, const std::string& cmd, const js
         rebuildOverlay(t, x, y, false);
         result = overlayJson(t, optBool(args, "overlay", true));
         result["stroking"] = t.tool.stroking() || t.tool.lengthsPressed() || t.tool.rootsPressed();
-        result["selecting"] = t.tool.selectingPaint();  // a Ctrl+Shift drag painting the selection
+        result["selecting"] = t.tool.selectingPaint() || t.tool.freezeSelecting();  // a Ctrl+Shift drag painting the selection (Comb A: the freeze)
         result["mode"] = t.tool.toolModeName();
         result["graphChanged"] = s.groom->data().graphJson != graphBefore;
         result["view"] = viewJson(t);
@@ -3294,7 +3294,7 @@ bool runToolCommandIn(Session& s, ToolState& t, const std::string& cmd, const js
     if (cmd == "stroke_drag") {
         // (A Shift press has no stroke yet: its drag starts the smoothing.)
         if (!t.tool.stroking() && !t.tool.shiftPending() && !t.tool.lengthsPressed() && !t.tool.rootsPressed() &&
-            !t.tool.selectingPaint()) {
+            !t.tool.selectingPaint() && !t.tool.freezeSelecting()) {
             fail("state", "no stroke: stroke_begin first");
         }
         if (args.contains("view") && !args["view"].is_null()) setView(t, args["view"]);

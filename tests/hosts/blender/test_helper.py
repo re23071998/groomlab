@@ -1182,7 +1182,7 @@ class ToolsTest(HelperTestCase):
             self.assertIn(tool, ids)
         self.assertFalse({"curl", "direction", "noise", "straighten"} & set(ids))  # removed (Straighten: Smooth's chip)
         corrective = set(t["id"] for t in cat["tools"] if t.get("corrective"))
-        self.assertEqual(corrective, {"comb", "slide", "smooth", "lift", "twist", "attract", "cut", "length", "select"})
+        self.assertEqual(corrective, {"comb", "comba", "slide", "smooth", "lift", "twist", "attract", "cut", "length", "select"})
         self.assertIn("falloff", [s["id"] for s in cat["settings"]])
         # A value's default, span and limits come with it (brush_catalog.h), a length in the groom's units.
         specs = dict((s["id"], s) for s in cat["settings"])

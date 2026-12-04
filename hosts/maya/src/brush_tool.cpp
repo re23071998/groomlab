@@ -1161,9 +1161,9 @@ bool BrushContext::simulateStroke(const std::vector<std::pair<short, short>>& po
         if (draw) M3dView::active3dView().refresh(false, true);
         return tool_.roots().messageCount() != said;
     }
-    if (ctrl && shift && tool_.paintsSelection()) {
-        // A guide brush's Ctrl+Shift drag paints the selection, through press, drag and release as
-        // the mouse does.
+    if (ctrl && shift && (tool_.paintsSelection() || tool_.settings.freezeOnCtrlShift)) {
+        // A guide brush's Ctrl+Shift drag paints the selection (Comb A: edits the freeze mask),
+        // through press, drag and release as the mouse does.
         if (points.empty() || !host_) return false;
         tool_.press(*host_, view, points[0].first, points[0].second, 1.0f, kStrokeCtrl | kStrokeShift);
         for (std::size_t i = 1; i < points.size(); ++i) tool_.drag(*host_, view, points[i].first, points[i].second, 1.0f);
@@ -1329,6 +1329,8 @@ MStatus BrushContext::press(MEvent& event, MHWRender::MUIDrawManager& draw) {
     }
     const unsigned modifiers = (event.isModifierControl() ? kStrokeCtrl : 0u) | (event.isModifierShift() ? kStrokeShift : 0u);
     tool_.press(*host_, activeToolView(), x, y, penPressure(), modifiers);
+    // A Ctrl+Shift gesture (the selection painted, Comb A's freeze): its lasso from here on.
+    if (tool_.freezeSelecting() || tool_.selectingPaint()) lasso_ = {{float(x), float(y)}};
     unchainUnlessStroking();
     if (tool_.settings.tool == BrushToolSettings::Tool::Roots) {
         publishRoots();
@@ -1365,6 +1367,17 @@ MStatus BrushContext::drag(MEvent& event, MHWRender::MUIDrawManager& draw) {
     tool_.drag(*host_, activeToolView(), x, y, penPressure());
     unchainUnlessStroking();
     if (tool_.stroking() || tool_.selectingPaint()) refreshDuringDrag();  // (the selection painted shows as it grows)
+    if ((tool_.freezeSelecting() || tool_.selectingPaint()) && !lasso_.empty()) {
+        // The lasso drawn, as the Select tool's (select_tool.cpp: same color and width).
+        lasso_.push_back({float(x), float(y)});
+        draw.beginDrawable();
+        draw.setColor(MColor(1.0f, 0.85f, 0.2f));
+        draw.setLineWidth(1.5f);
+        for (std::size_t i = 0; i + 1 < lasso_.size(); ++i) {
+            draw.line2d(MPoint(lasso_[i][0], lasso_[i][1]), MPoint(lasso_[i + 1][0], lasso_[i + 1][1]));
+        }
+        draw.endDrawable();
+    }
     using Tool = BrushToolSettings::Tool;
     const std::vector<Vec3f>& path = tool_.drawnPath();
     if (tool_.stroking() && (s.tool == Tool::Part || s.tool == Tool::Flow) && path.size() > 1) {
@@ -1410,8 +1423,9 @@ MStatus BrushContext::release(MEvent&) {
         MToolsInfo::setDirtyFlag(*this);  // refresh the Tool Settings window
         return MS::kSuccess;
     }
-    if (!tool_.selectingPaint()) expectGpuCommit();  // (painting the selection commits no stroke)
+    if (!tool_.selectingPaint() && !tool_.freezeSelecting()) expectGpuCommit();  // (painting the selection, or the freeze, commits no stroke)
     const StrokeRelease released = tool_.release(*host_, activeToolView());
+    lasso_.clear();
     unchainUnlessStroking();
     if (tool_.settings.tool == BrushToolSettings::Tool::Roots) {
         publishRoots();

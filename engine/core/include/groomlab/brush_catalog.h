@@ -36,7 +36,8 @@ const char* brushCategoryName(BrushCategory category);
 const std::vector<BrushCategory>& brushCategories();
 
 struct BrushEntry {
-    std::string id;         // the mode (BrushToolSettings::setMode), or select, freeze
+    std::string id;         // the mode (BrushToolSettings::setMode; "comba" is Comb's with the freeze mask on
+                            // Ctrl+Shift), or select, freeze
     std::string label;      // what the tile and the rail show
     BrushCategory category;
     int order;              // the position in the catalog (0 first)

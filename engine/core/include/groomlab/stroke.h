@@ -54,6 +54,10 @@ struct BrushToolSettings {
     // Ctrl+click captures the guides rooted in the circle, a click sets copies down (a drag spins
     // them; clone.h, BrushTool::clip).
     Tool tool = Tool::Brush;
+    // Comb A (setMode "comba"): Comb's stroke, its Ctrl+Shift editing the freeze mask instead of
+    // painting the selection (BrushTool): click or lasso guides to toggle their freeze, click
+    // empty space to freeze every guide, drag across empty space to invert the frozen guides.
+    bool freezeOnCtrlShift = false;
     // Clone: how far a drag sideways spins the copies, radians a pixel (half a degree: half a turn
     // over 360 pixels).
     static constexpr float kCloneSpinPerPixel = 0.5f * 3.14159265358979f / 180.0f;
@@ -663,7 +667,10 @@ enum class StrokeRelease {
 // the guide selection instead (selectingPaint): the guides its circle passes over join the
 // selection, shown as it goes; when it ends every other guide is frozen. A drag over no guide
 // clears the selection and unfreezes every guide; a click on none changes nothing (a click a
-// few pixels off a guide no longer clears a selection). The
+// few pixels off a guide no longer clears a selection). Comb A (setMode "comba") paints no
+// selection: Ctrl+Shift edits the freeze mask (freezeSelecting): a click or lasso of guides
+// toggles their freeze, a click on empty space freezes every guide, a drag across empty space
+// inverts the frozen guides. The
 // pen's pressure scales strength (settings.pressure) and map smoothing. Not thread-safe; kept
 // between strokes (what the scalp hides from the camera, hover's projected guides, a vertex map's
 // neighbors, the texture preview).
@@ -714,7 +721,10 @@ public:
     bool captureArmed() const { return captureArmed_; }
     // A Ctrl+Shift drag painting the selection, until its release.
     bool selectingPaint() const { return selecting_; }
-    // The tool's Ctrl+Shift paints the selection: a Shape or Trim brush (brush_catalog.h).
+    // A Ctrl+Shift drag on Comb A editing the freeze mask, until its release.
+    bool freezeSelecting() const { return freezeSelect_; }
+    // The tool's Ctrl+Shift paints the selection: a Shape or Trim brush (brush_catalog.h), not
+    // Comb A's freeze (freezesOnCtrlShift).
     bool paintsSelection() const;
     // A Shift press while painting, waiting for a drag (smoothing) or a release (a Shift+click):
     // drags go on.
@@ -824,13 +834,17 @@ private:
     SculptStrokeRecord sculptRecord_;  // the guides' points at the last preview: a dab records the ones it changed
     StrandStrokeRecord strandRecord_;  // a SculptStrands node's (sculptIn_.strands): the strands each dab changed
     // Ctrl+Shift with a Shape brush: the selection painted (StrokeHost::paintSelection). The
-    // selection when it began, the guides the circle has passed over (in order), and whether it
-    // moved (a drag over nothing clears; a click on nothing does not).
+    // selection when it began, the guides picked so far (in order), and whether it moved (a drag
+    // over nothing clears; a click on nothing does not). Comb A's freeze gesture picks a moved
+    // path as a lasso: the guides inside its outline (as the Select tool picks), not within the
+    // brush's radius; a click picks within the radius.
     void paintSelectionAt(StrokeHost& host, const ToolView& view, float x, float y);
     bool selecting_ = false, selectMoved_ = false;
+    bool freezeSelect_ = false;  // Comb A: Ctrl+Shift edits the freeze mask (freezeSelect moves)
     bool selectSculpt_ = false;  // painting a targeted node's strands or guides (its freeze, not the groom's selection)
     std::vector<GuideId> selectBase_, selectPicked_;
     std::set<GuideId> selectSeen_;
+    std::vector<std::array<float, 2>> selectPath_;  // the gesture's points in the view (a lasso once it moves)
     // Shift: pending until a drag (smoothing) or a release (a click: pick the level).
     bool shiftPending_ = false;
     bool shiftSmoothing_ = false;

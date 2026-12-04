@@ -506,6 +506,103 @@ TEST(Stroke, CtrlShiftWithAGuideBrushPaintsTheSelectionTheRestFreeze) {
     }
 }
 
+TEST(Stroke, CombAsCtrlShiftLassoTogglesTheGuidesItEncloses) {
+    // Comb A (setMode "comba"): Comb's stroke, but Ctrl+Shift edits the freeze mask instead of
+    // painting the selection: a click or lasso over guides flips their freeze (a family as the
+    // picked guide has it), a click on no guide freezes every guide, a drag over no guide inverts
+    // every guide. A lasso picks the guides inside its outline, as the Select tool picks, not the
+    // guides near its path within the brush's radius. Each gesture is one undo step, and the
+    // selection is never touched.
+    const ToolView view = frontView();
+    const auto path = screenLine(view, {-0.3f, 1.1f, 0.6f}, {0.3f, 1.1f, 0.6f}, 12);
+    Groom g;
+    BrushTool tool;
+    tool.settings.setMode("comba");
+    ASSERT_EQ(tool.settings.brush.mode, BrushMode::Comb);
+    ASSERT_EQ(tool.settings.modeName(), "comba");
+    tool.settings.screenRadius = 40.0f;
+    const auto frozenCount = [&] {
+        const GuideHierarchy h = GuideHierarchy::fromJson(g.guides());
+        std::size_t n = 0;
+        for (const HierarchyGuide& guide : h.guides()) n += frozenGuide(h, guide) ? 1 : 0;
+        return n;
+    };
+    const std::size_t guides = GuideHierarchy::fromJson(g.guides()).guides().size();
+    ASSERT_EQ(frozenCount(), 0u);
+    // Its plain drag still combs (the guides move), the freeze mask untouched.
+    const std::string before = g.guides();
+    tool.settings.screenRadius = 120.0f;
+    ASSERT_TRUE(tool.stroke(*g.host, view, screenLine(view, {-0.5f, 1.1f, 0.6f}, {0.5f, 1.1f, 0.6f}, 16)));
+    ASSERT_EQ(g.host->edits().size(), 1u);
+    EXPECT_EQ(frozenCount(), 0u);
+    const GuideHierarchy moved = GuideHierarchy::fromJson(g.guides());
+    const GuideHierarchy old = GuideHierarchy::fromJson(before);
+    bool anyMoved = false;
+    for (std::size_t i = 0; i < moved.guides().size(); ++i) {
+        for (std::size_t k = 0; k < moved.guides()[i].points.size(); ++k) {
+            anyMoved = anyMoved || (moved.guides()[i].points[k] - old.guides()[i].points[k]).length() > 1e-5f;
+        }
+    }
+    EXPECT_TRUE(anyMoved);
+    // A lasso round the left of the head (a drag back to its start): the guides its outline
+    // encloses flip to frozen; no stroke, nothing selected.
+    const std::vector<std::array<float, 2>> lasso = {{60, 100}, {390, 100}, {390, 700}, {60, 700}, {60, 100}};
+    const auto lassoGesture = [&] {
+        tool.press(*g.host, view, lasso[0][0], lasso[0][1], 1.0f, kStrokeCtrl | kStrokeShift);
+        for (std::size_t i = 1; i < lasso.size(); ++i) tool.drag(*g.host, view, lasso[i][0], lasso[i][1], 1.0f);
+        return tool.release(*g.host, view);
+    };
+    tool.settings.screenRadius = 300.0f;  // (a radius that would sweep most of the head)
+    tool.press(*g.host, view, lasso[0][0], lasso[0][1], 1.0f, kStrokeCtrl | kStrokeShift);
+    EXPECT_TRUE(tool.freezeSelecting());
+    EXPECT_FALSE(tool.selectingPaint());
+    EXPECT_FALSE(tool.stroking());
+    for (std::size_t i = 1; i < lasso.size(); ++i) tool.drag(*g.host, view, lasso[i][0], lasso[i][1], 1.0f);
+    EXPECT_TRUE(g.host->selectedGuides().empty()) << "Comb A paints no selection";
+    EXPECT_EQ(tool.release(*g.host, view), StrokeRelease::Stroke);
+    EXPECT_FALSE(tool.freezeSelecting());
+    ASSERT_EQ(g.host->edits().size(), 2u);
+    const std::size_t enclosed = frozenCount();
+    ASSERT_GT(enclosed, 0u) << "the guides the lasso encloses";
+    ASSERT_LT(enclosed, guides) << "only the guides the lasso encloses";
+    // The same lasso with a small brush: the same guides, whatever the radius.
+    ASSERT_TRUE(g.host->undo());
+    ASSERT_EQ(g.host->edits().size(), 1u);
+    EXPECT_EQ(frozenCount(), 0u);
+    tool.settings.screenRadius = 40.0f;
+    EXPECT_EQ(lassoGesture(), StrokeRelease::Stroke);
+    EXPECT_EQ(frozenCount(), enclosed);
+    // The same lasso again: the same guides flip back (a click over them toggles them too).
+    EXPECT_EQ(lassoGesture(), StrokeRelease::Stroke);
+    EXPECT_EQ(frozenCount(), 0u);
+    ASSERT_EQ(g.host->edits().size(), 3u);
+    // A click on no guide: every guide frozen, one step; a second click changes nothing.
+    tool.press(*g.host, view, 4.0f, 4.0f, 1.0f, kStrokeCtrl | kStrokeShift);
+    EXPECT_EQ(tool.release(*g.host, view), StrokeRelease::Stroke);
+    EXPECT_EQ(frozenCount(), guides);
+    ASSERT_EQ(g.host->edits().size(), 4u);
+    tool.press(*g.host, view, 4.0f, 4.0f, 1.0f, kStrokeCtrl | kStrokeShift);
+    tool.release(*g.host, view);
+    EXPECT_EQ(frozenCount(), guides);
+    EXPECT_EQ(g.host->edits().size(), 4u) << "(every guide frozen already: no step)";
+    // A drag over no guide: every guide inverted, one step; undo puts the freeze back.
+    tool.press(*g.host, view, 4.0f, 4.0f, 1.0f, kStrokeCtrl | kStrokeShift);
+    for (int k = 1; k <= 8; ++k) tool.drag(*g.host, view, 4.0f + 8.0f * static_cast<float>(k), 4.0f, 1.0f);
+    EXPECT_EQ(tool.release(*g.host, view), StrokeRelease::Stroke);
+    EXPECT_EQ(frozenCount(), 0u);
+    ASSERT_EQ(g.host->edits().size(), 5u);
+    ASSERT_TRUE(g.host->undo());
+    EXPECT_EQ(frozenCount(), guides);
+    // Another brush's Ctrl+Shift still paints the selection, not the freeze.
+    BrushTool plain;
+    plain.settings.setMode("comb");
+    plain.settings.screenRadius = 40.0f;
+    plain.press(*g.host, view, path[0][0], path[0][1], 1.0f, kStrokeCtrl | kStrokeShift);
+    EXPECT_TRUE(plain.selectingPaint());
+    EXPECT_FALSE(plain.freezeSelecting());
+    plain.release(*g.host, view);
+}
+
 TEST(Stroke, PaintingGuideWeightReshapesTheHairWhereGuidesGiveWay) {
     // + New Map > Guide weight: a vertex map wired to Interpolate's guideWeight, white (as before:
     // the hair unchanged); a stroke of black lets the guides there give way to their neighbours,

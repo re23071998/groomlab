@@ -260,6 +260,9 @@ private:
     double lastRefreshMs_ = 0.0;
     std::vector<double> debugStrokeTimes_;
     std::vector<std::string> debugStrokeDraws_;
+    // A Ctrl+Shift gesture's path in view coordinates, drawn as the lasso the Select tool draws:
+    // the selection painted (a Shape brush) or Comb A's freeze mask (freezeSelecting).
+    std::vector<std::array<float, 2>> lasso_;
 
     // The symmetry line drawn, kept until the scalp (a new mesh each deformed frame) or the
     // symmetry changes.

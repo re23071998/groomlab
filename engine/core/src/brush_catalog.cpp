@@ -59,6 +59,11 @@ std::vector<BrushEntry> makeCatalog() {
         {"comb", "Comb", C::Shape, 0, "comb", 1.0f, false,
          "Drag guides along the stroke, roots pinned (Stretch: they get longer or shorter as you pull).",
          with(kShaping, {"stretch", "stretchAddsPoints", "targets", "tubeLevels"})},  // (the levels' row: a groom with tube levels, #132)
+        {"comba", "Comb A", C::Shape, 0, "comba", 1.0f, false,
+         "Comb's stroke: drag guides along it, roots pinned. Ctrl+Shift works on the freeze mask: click or lasso "
+         "guides to toggle their freeze, click empty space to freeze every guide, drag across empty space to "
+         "invert the frozen guides.",
+         with(kShaping, {"stretch", "stretchAddsPoints", "targets", "tubeLevels"})},
         {"slide", "Slide", C::Shape, 0, "slide", 1.0f, false,
          "Move roots along the scalp; guides keep their shape (fix a root without redrawing). Strength along the "
          "guide: how much of each guide follows its root (Root Only: the root alone moves, the rest stays put)",
@@ -112,7 +117,7 @@ std::vector<BrushEntry> makeCatalog() {
     };
     for (std::size_t i = 0; i < entries.size(); ++i) entries[i].order = static_cast<int>(i);
     for (BrushEntry& e : entries) {
-        static const std::set<std::string> kCorrective = {"comb", "slide", "smooth", "lift", "twist", "attract",
+        static const std::set<std::string> kCorrective = {"comb", "comba", "slide", "smooth", "lift", "twist", "attract",
                                                          "cut", "length", "select"};
         e.corrective = kCorrective.count(e.id) > 0;
         e.sculptNode = e.corrective || e.id == "shape";

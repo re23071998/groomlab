@@ -231,7 +231,7 @@ def main():
 
     def tool_icons():
         from groomlab.ui import theme
-        names = ("place", "draw", "roots", "part", "flow", "comb", "slide", "smooth", "lift", "twist",
+        names = ("place", "draw", "roots", "part", "flow", "comb", "comba", "slide", "smooth", "lift", "twist",
                  "attract", "shape", "cut", "length", "lengths", "erase", "select", "freeze", "invert", "unfreeze")
         _expect(palette.ToolPalette.TILE_ICON == 28, "tool icons default to 28 px")
         for key in ("playful", "charcoal", "studio", "paper"):

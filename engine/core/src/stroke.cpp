@@ -314,6 +314,7 @@ std::string BrushTool::toolModeName() const {
     own.tool = settings.tool;
     own.brush.mode = savedMode_;
     own.brush.attribute = settings.brush.attribute;
+    own.freezeOnCtrlShift = settings.freezeOnCtrlShift;
     return own.modeName();
 }
 
@@ -1186,6 +1187,8 @@ void BrushTool::end(StrokeHost& host, const ToolView& view) {
 
 void BrushTool::cancel(StrokeHost* host) {
     stroking_ = false;
+    selecting_ = freezeSelect_ = false;
+    selectPath_.clear();
     if (sculpt_ && host) host->previewSculpt(sculptIn_.node, nullptr, nullptr);
     sculpt_ = false;
     sculptIn_ = SculptInput{};
@@ -1204,6 +1207,62 @@ void BrushTool::cancel(StrokeHost* host) {
         host->previewHierarchy(nullptr, false);
     }
 }
+
+namespace {
+
+// The targeted node's freeze set by `change` on its guides or strands as they show (their frozen
+// laid on), one committed edit when it changes (`label` its name). False when no node is targeted.
+template <class Change>
+bool sculptFreezeChange(StrokeHost& host, const std::string& label, const std::string& freeze, Change change) {
+    const std::string node = host.sculptNode();
+    if (node.empty()) return false;
+    const SculptInput in = host.sculptInput(node);
+    const MeshPtr scalp = host.scalp();
+    std::shared_ptr<GuideHierarchy> h;
+    if (in.strands) {
+        h = sculptHierarchy(*strandsAsGuides(*applyStrandSculpts(in.strands, in.edits, in.strength, in.scalp.get(), in.fill),
+                                             Vec3f(0.95f, 0.55f, 0.2f)),
+                            node, scalp.get());
+    } else {
+        h = sculptHierarchy(*applySculpts(in.guides, in.edits, in.strength, in.scalp.get()), node, scalp.get());
+    }
+    const std::string name = freeze.empty() ? std::string("freeze") : freeze;
+    layFrozen(*h, in.edits, name);
+    change(*h, name);
+    SculptEdits edits = in.edits;
+    edits.frozen = frozenOf(*h, name);
+    if (edits == in.edits) return true;  // (nothing to change: no step)
+    SculptSet set = SculptSet::fromJson(host.storedText(StrokeField::Sculpts));
+    if (edits.empty()) {
+        set.nodes.erase(node);
+    } else {
+        set.nodes[node] = std::move(edits);
+    }
+    StrokeEdit edit;
+    edit.mode = label;
+    edit.set(StrokeField::Sculpts, set.toJson());
+    host.commit(std::move(edit));
+    return true;
+}
+
+// Comb A's Ctrl+Shift: the freeze mask changed by `change` (a changed guide committed), the
+// targeted node's through its own edits, otherwise the groom's guides as stored (`label` the
+// step's name).
+template <class Change>
+void changeFrozen(StrokeHost& host, const std::string& label, const std::string& freeze, Change change) {
+    if (sculptFreezeChange(host, label, freeze, change)) return;
+    const std::shared_ptr<const GuideHierarchy> stored = host.authoredHierarchy();
+    if (!stored) return;
+    GuideHierarchy h = *stored;
+    const std::string name = freeze.empty() ? std::string("freeze") : freeze;
+    if (!change(h, name)) return;
+    StrokeEdit edit;
+    edit.mode = label;
+    edit.set(StrokeField::Guides, h.toJson());
+    host.commit(std::move(edit));
+}
+
+}  // namespace
 
 void BrushTool::press(StrokeHost& host, const ToolView& view, float x, float y, float pressure, unsigned modifiers) {
     syncClone();  // (another tool now: Clone's source let go)
@@ -1239,16 +1298,17 @@ void BrushTool::press(StrokeHost& host, const ToolView& view, float x, float y, 
     inverted_ = (modifiers & kStrokeCtrl) != 0;
     pressure_ = pressure;
     // Ctrl and Shift together (however they were pressed) with a Shape or Trim brush: paint the
-    // selection.
+    // selection; on Comb A: edit the freeze mask.
     const bool both = (modifiers & kStrokeCtrl) && (modifiers & kStrokeShift);
-    if (both && paintsSelection() && host.attach()) {
-        selecting_ = true;
+    if (both && (paintsSelection() || settings.freezeOnCtrlShift) && host.attach()) {
+        selecting_ = !settings.freezeOnCtrlShift;
+        freezeSelect_ = settings.freezeOnCtrlShift;
         selectMoved_ = false;
         // A targeted Sculpt or SculptStrands node: its own guides or strands, the ones it holds
         // unfrozen the selection so far (none frozen: none yet).
         selectSculpt_ = !host.sculptNode().empty();
         selectBase_.clear();
-        if (selectSculpt_) {
+        if (selectSculpt_ && selecting_) {
             if (const std::shared_ptr<const GuideHierarchy> h = host.shownHierarchy()) {
                 const std::string freeze = settings.brush.freeze.empty() ? std::string("freeze") : settings.brush.freeze;
                 bool any = false;
@@ -1260,11 +1320,12 @@ void BrushTool::press(StrokeHost& host, const ToolView& view, float x, float y, 
                 }
                 if (!any) selectBase_.clear();
             }
-        } else {
+        } else if (selecting_) {
             selectBase_ = host.selectedGuides();
         }
         selectPicked_.clear();
         selectSeen_.clear();
+        selectPath_.assign(1, {x, y});
         pressX_ = x;
         pressY_ = y;
         paintSelectionAt(host, view, x, y);
@@ -1291,8 +1352,9 @@ void BrushTool::drag(StrokeHost& host, const ToolView& view, float x, float y, f
         return;
     }
     pressure_ = pressure;
-    if (selecting_) {
+    if (selecting_ || freezeSelect_) {
         if (pm::hypot(x - pressX_, y - pressY_) > 4.0f) selectMoved_ = true;
+        selectPath_.push_back({x, y});
         paintSelectionAt(host, view, x, y);
         return;
     }
@@ -1328,10 +1390,37 @@ StrokeRelease BrushTool::release(StrokeHost& host, const ToolView& view) {
         shiftPending_ = false;  // a Shift+click: nothing (no drag, no smoothing)
         return StrokeRelease::None;
     }
+    if (freezeSelect_) {
+        // Comb A: the guides the circle passed over have their freeze flipped (a family as the
+        // picked guide has it); a drag over no guide inverts every guide; a click on no guide
+        // freezes every guide.
+        freezeSelect_ = false;
+        const std::string freeze = settings.brush.freeze;
+        const std::vector<GuideId> picked = selectPicked_;
+        selectPicked_.clear();
+        selectSeen_.clear();
+        selectPath_.clear();
+        try {
+            if (!picked.empty()) {
+                changeFrozen(host, "toggle frozen", freeze,
+                             [&](GuideHierarchy& h, const std::string& name) { return toggleFrozen(h, picked, name); });
+            } else if (selectMoved_) {
+                changeFrozen(host, "invert frozen", freeze,
+                             [&](GuideHierarchy& h, const std::string& name) { return invertFrozen(h, name); });
+            } else {
+                changeFrozen(host, "freeze all", freeze,
+                             [&](GuideHierarchy& h, const std::string& name) { return freezeAll(h, name); });
+            }
+        } catch (const std::exception& e) {
+            host.warn(std::string("GroomLab freeze: ") + e.what());
+        }
+        return StrokeRelease::Stroke;
+    }
     if (selecting_ && selectSculpt_) {
         // The node's: what was painted (and what it held unfrozen) kept, the rest frozen; a drag
         // over nothing unfreezes them all.
         selecting_ = selectSculpt_ = false;
+        selectPath_.clear();
         if (selectPicked_.empty() && !selectMoved_) return StrokeRelease::None;
         try {
             sculptFreezeToSelection(host, selectPicked_.empty() ? std::vector<GuideId>{} : combineSelection(selectBase_, selectPicked_, SelectMode::Add),
@@ -1343,6 +1432,7 @@ StrokeRelease BrushTool::release(StrokeHost& host, const ToolView& view) {
     }
     if (selecting_) {
         selecting_ = false;
+        selectPath_.clear();
         if (!selectPicked_.empty()) {
             // The painted guides join the selection; every other guide is frozen.
             host.paintSelection(combineSelection(selectBase_, selectPicked_, SelectMode::Add), true);
@@ -1367,8 +1457,9 @@ StrokeRelease BrushTool::release(StrokeHost& host, const ToolView& view) {
 bool BrushTool::stroke(StrokeHost& host, const ToolView& view, const std::vector<std::array<float, 2>>& points, float pressure,
                        unsigned modifiers, const std::function<void()>& afterDab) {
     if (points.empty()) return false;
-    if ((modifiers & kStrokeCtrl) && (modifiers & kStrokeShift) && paintsSelection()) {
-        // A guide brush's Ctrl+Shift: the selection painted, as the mouse would.
+    if ((modifiers & kStrokeCtrl) && (modifiers & kStrokeShift) && (paintsSelection() || settings.freezeOnCtrlShift)) {
+        // A guide brush's Ctrl+Shift: the selection painted (Comb A: the freeze mask edited), as
+        // the mouse would.
         press(host, view, points[0][0], points[0][1], pressure, modifiers);
         for (std::size_t i = 1; i < points.size(); ++i) {
             drag(host, view, points[i][0], points[i][1], pressure);
@@ -1397,34 +1488,49 @@ bool BrushTool::stroke(StrokeHost& host, const ToolView& view, const std::vector
 
 bool BrushTool::paintsSelection() const {
     const BrushEntry* entry = settings.tool == BrushToolSettings::Tool::Brush ? brushEntry(settings.modeName()) : nullptr;
-    return entry && (entry->category == BrushCategory::Shape || entry->category == BrushCategory::Trim);
+    return entry && !settings.freezeOnCtrlShift && (entry->category == BrushCategory::Shape || entry->category == BrushCategory::Trim);
 }
 
 void BrushTool::paintSelectionAt(StrokeHost& host, const ToolView& view, float x, float y) {
     const std::shared_ptr<const GuideHierarchy> h = host.shownHierarchy();
     if (!h) return;
-    // The guides of the brush's level or group (not hidden) with a point in its circle, only what
-    // the view shows (nothing behind the scalp), and with symmetry their mirror guides.
+    // The guides of the brush's level or group (not hidden), only what the view shows (nothing
+    // behind the scalp), and with symmetry their mirror guides.
     // (A targeted node's: all of its guides or strands, whatever the brush's level.)
     const std::vector<GuideId> candidates = selectSculpt_ ? guidesAt(*h, 0, std::string(), {})
                                                           : guidesAt(*h, settings.brush.level, settings.brush.group, host.hiddenGroups());
-    const float radius = std::max(settings.screenRadius, 1.0f);
-    std::vector<std::array<float, 2>> ring;
-    for (int k = 0; k < 24; ++k) {
-        const float a = 6.2831853f * static_cast<float>(k) / 24.0f;
-        ring.push_back({x + radius * pm::cos(a), y + radius * pm::sin(a)});
-    }
     const MeshPtr scalp = host.scalp();
     const ViewProjector project = visibleProjector(
         [&view](const Vec3f& p, std::array<float, 2>* out) { return view.project(p, (*out)[0], (*out)[1]); },
         scalp ? visibility(scalp, view) : nullptr);
-    std::vector<GuideId> picked = pickGuides(*h, candidates, project, ring, false, 0.0f);
+    std::vector<GuideId> picked;
+    if (freezeSelect_ && selectMoved_) {
+        // Comb A's Ctrl+Shift lasso: the guides a point of which lies inside its outline, as the
+        // Select tool picks (guide_selection.h), not the guides near its path within the brush's
+        // radius. Picked whole each step: the outline grows with the drag. (A click still picks
+        // within the radius; a Shape brush's painted selection is a stroke, not a lasso.)
+        picked = pickGuides(*h, candidates, project, selectPath_, false, 0.0f);
+    } else {
+        // A click: the guides with a point in the brush's circle.
+        const float radius = std::max(settings.screenRadius, 1.0f);
+        std::vector<std::array<float, 2>> ring;
+        for (int k = 0; k < 24; ++k) {
+            const float a = 6.2831853f * static_cast<float>(k) / 24.0f;
+            ring.push_back({x + radius * pm::cos(a), y + radius * pm::sin(a)});
+        }
+        picked = pickGuides(*h, candidates, project, ring, false, 0.0f);
+    }
     picked = withMirrorGuides(*h, picked, StrokeSymmetry::of(settings.brush, scalp.get()));
+    if (freezeSelect_ && selectMoved_) {
+        selectPicked_ = picked;
+        selectSeen_ = std::set<GuideId>(picked.begin(), picked.end());
+        return;  // (the freeze mask commits on release)
+    }
     bool grew = false;
     for (const GuideId id : picked) {
         if (selectSeen_.insert(id).second) selectPicked_.push_back(id), grew = true;
     }
-    if (grew && !selectSculpt_) host.paintSelection(combineSelection(selectBase_, selectPicked_, SelectMode::Add), false);
+    if (grew && !selectSculpt_ && !freezeSelect_) host.paintSelection(combineSelection(selectBase_, selectPicked_, SelectMode::Add), false);
 }
 
 int BrushTool::pickLevel(StrokeHost& host, const ToolView& view, float x, float y) {
@@ -1771,46 +1877,6 @@ std::size_t scriptedStroke(StrokeHost& host, BrushToolSettings s, const std::vec
     host.commit(std::move(edit));
     return 0;
 }
-
-
-namespace {
-
-// The targeted node's freeze set by `change` on its guides or strands as they show (their frozen
-// laid on), one committed edit when it changes (`label` its name). False when no node is targeted.
-template <class Change>
-bool sculptFreezeChange(StrokeHost& host, const std::string& label, const std::string& freeze, Change change) {
-    const std::string node = host.sculptNode();
-    if (node.empty()) return false;
-    const SculptInput in = host.sculptInput(node);
-    const MeshPtr scalp = host.scalp();
-    std::shared_ptr<GuideHierarchy> h;
-    if (in.strands) {
-        h = sculptHierarchy(*strandsAsGuides(*applyStrandSculpts(in.strands, in.edits, in.strength, in.scalp.get(), in.fill),
-                                             Vec3f(0.95f, 0.55f, 0.2f)),
-                            node, scalp.get());
-    } else {
-        h = sculptHierarchy(*applySculpts(in.guides, in.edits, in.strength, in.scalp.get()), node, scalp.get());
-    }
-    const std::string name = freeze.empty() ? std::string("freeze") : freeze;
-    layFrozen(*h, in.edits, name);
-    change(*h, name);
-    SculptEdits edits = in.edits;
-    edits.frozen = frozenOf(*h, name);
-    if (edits == in.edits) return true;  // (nothing to change: no step)
-    SculptSet set = SculptSet::fromJson(host.storedText(StrokeField::Sculpts));
-    if (edits.empty()) {
-        set.nodes.erase(node);
-    } else {
-        set.nodes[node] = std::move(edits);
-    }
-    StrokeEdit edit;
-    edit.mode = label;
-    edit.set(StrokeField::Sculpts, set.toJson());
-    host.commit(std::move(edit));
-    return true;
-}
-
-}  // namespace
 
 bool sculptFreezeEdit(StrokeHost& host, const std::string& op, const std::string& freeze) {
     if (host.sculptNode().empty()) return false;
