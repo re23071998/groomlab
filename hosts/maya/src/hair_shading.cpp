@@ -298,8 +298,39 @@ const char* kGridSampleGlsl = R"x(
 // step (trilinear, at the fragment's own place: neighboring strands differ) out of the grid,
 // starting half a step plus `jitter` steps out (the strand's own fibers stay out of it; the
 // jitter, the strand's own, keeps neighboring strands from taking the same steps). And the
-// ambient occlusion at P, as opaque as the shadows.
+// ambient occlusion at P, as opaque as the shadows. The march's first step, the nearest cells,
+// reads them through a cubic B-spline (hairGridSmooth): trilinear's slope jumps at every cell's
+// face, and the shading drew the grid there as even bands a cell apart (across the strands,
+// parallel to the faces). The steps farther out, and the occlusion, add up smoothly as they are,
+// trilinear (B-spline there too changed nothing visible). That one step is taken before the loop:
+// inside it the eight taps cost the whole march (shadows at 1/3 of the frame rate, DirectX 11).
 const char* kGridShared = R"x(
+float2 hairGridSmooth(float3 uvw) {
+    // Eight trilinear taps weighted to a cubic B-spline over the cells (Sigg and Hadwiger 2005).
+    float3 size = gGridSize.xyz;
+    float3 c = uvw * size - 0.5;
+    float3 i = floor(c);
+    float3 f = c - i;
+    float3 f2 = f * f;
+    float3 f3 = f2 * f;
+    float3 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    float3 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    float3 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+    float3 w3 = f3 / 6.0;
+    float3 g0 = w0 + w1;
+    float3 g1 = w2 + w3;
+    float3 h0 = (i - 0.5 + w1 / g0) / size;
+    float3 h1 = (i + 1.5 + w3 / g1) / size;
+    float2 r = hairGridSample(float3(h0.x, h0.y, h0.z)) * (g0.x * g0.y * g0.z);
+    r += hairGridSample(float3(h1.x, h0.y, h0.z)) * (g1.x * g0.y * g0.z);
+    r += hairGridSample(float3(h0.x, h1.y, h0.z)) * (g0.x * g1.y * g0.z);
+    r += hairGridSample(float3(h1.x, h1.y, h0.z)) * (g1.x * g1.y * g0.z);
+    r += hairGridSample(float3(h0.x, h0.y, h1.z)) * (g0.x * g0.y * g1.z);
+    r += hairGridSample(float3(h1.x, h0.y, h1.z)) * (g1.x * g0.y * g1.z);
+    r += hairGridSample(float3(h0.x, h1.y, h1.z)) * (g0.x * g1.y * g1.z);
+    r += hairGridSample(float3(h1.x, h1.y, h1.z)) * (g1.x * g1.y * g1.z);
+    return r;
+}
 float hairCount(float3 P, float3 L, float jitter) {
     if (gGridSize.w < 0.5 || gGridParams.x <= 0.0) return 0.0;
     // Steps of a cell near P (the strand's own neighborhood: its clump's shadow), each the next a
@@ -307,8 +338,11 @@ float hairCount(float3 P, float3 L, float jitter) {
     float step = gGridOrigin.w;
     float3 extent = gGridSize.xyz * gGridOrigin.w;
     float t = (0.5 + jitter) * step;
-    float tau = 0.0;
-    for (int i = 0; i < 64; ++i) {
+    float3 first = (P + L * t - gGridOrigin.xyz) / extent;
+    float tau = hairGridSmooth(clamp(first, 0.0, 1.0)).x * step;
+    t += step;
+    step *= gGridParams.y;
+    for (int i = 1; i < 64; ++i) {
         if (float(i) >= gGridParams.z) break;
         float3 uvw = (P + L * t - gGridOrigin.xyz) / extent;
         if (uvw.x < 0.0 || uvw.y < 0.0 || uvw.z < 0.0 || uvw.x > 1.0 || uvw.y > 1.0 || uvw.z > 1.0) break;
@@ -437,9 +471,9 @@ struct pixelOutput {
 
 // The underside's stream unpacked (the Maya plug-in's packUnder): x the mix in thousandths plus
 // the red, y the green, z the blue (each below 1).
-float4 hairUnderOf(float3 packed) {
-    float m = floor(packed.x);
-    return float4(packed.x - m, packed.y, packed.z, m / 1000.0);
+float4 hairUnderOf(float3 stream) {  // ("packed" is a word GLSL keeps)
+    float m = floor(stream.x);
+    return float4(stream.x - m, stream.y, stream.z, m / 1000.0);
 }
 
 vertexOutput hairVertex(float3 position, float3 normal, float3 tangent, float2 uv, float4 color, float4 under) {
@@ -630,9 +664,9 @@ technique11 HairCard {
 }
 
 const char* kVertexGlsl = R"x(
-    vec4 hairUnderOf(vec3 packed) {  // (the HLSL's notes)
-        float m = floor(packed.x);
-        return vec4(packed.x - m, packed.y, packed.z, m / 1000.0);
+    vec4 hairUnderOf(vec3 stream) {  // (the HLSL's notes)
+        float m = floor(stream.x);
+        return vec4(stream.x - m, stream.y, stream.z, m / 1000.0);
     }
 
     void hairVertex(vec3 position, vec3 normal, vec3 tangent, vec2 uv, vec4 color, vec4 under) {
