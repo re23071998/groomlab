@@ -244,10 +244,18 @@ and **Hide Guides** its guides; the other grooms stay as they are.
   The Parts box lists and removes parts; **From Curves** makes parts from selected curves.
 - **Parts from the comb:** if you combed the parting into the guides, set the Part node's
   `partsFrom` to `auto` instead of drawing. It finds the lines the hair flows away from on both
-  sides and opens them like drawn parts. Raise `splitAngle` (90 degrees) to find only sharp
-  partings, lower it for soft ones; `minLength` drops short splits like the center of a whorl.
-  These parts only open the gap: Interpolate and Clump still blend across them (draw the part if
-  they must not).
+  sides, judging each hair over its whole length (hair that leaves the scalp together and is
+  combed apart further along still parts), and draws them in red; they work exactly like drawn parts: Interpolate and Clump stop
+  blending across the parting (as firmly as `strength` says) and the Part node opens the gap. Hair
+  from a few guides blends smoothly from one side to the other, so it may turn less than
+  `splitAngle` anywhere: lower it until the part shows. The Part node takes strands; grooms saved
+  before 0.54 with a Part node on the guides (finding the parts there, its `strength` at 0 to only
+  find them) keep working. Raise `splitAngle` (90 degrees) to find
+  only sharp partings, lower it for soft ones; `minPartLength` drops short splits like the center
+  of a whorl; `smoothness` evens out the lines. Nothing found, the node says so in its note: the
+  split may be softer than `splitAngle`, or the roots stand almost straight up (the flow is each
+  strand's first segment along the scalp). Interpolates in grooms saved before this that found
+  their own parts (`partsFrom` `auto`) still do.
 - **Regions:** to keep whole areas apart (bangs from the sides, modeled tubes), give each group of
   guides a value of its own in a guide map (Tubes to Curves does it a tube at a time), or paint a
   color map on the scalp, one color per region, and name it in Interpolate's `regionMap` (or plug a
@@ -320,30 +328,47 @@ or the Script Editor (a missing map, a typo in an expression, bad guide data).
 
 ### Clumping
 
-Add a **Clump**. By default it picks its own clump centers among the strands (`centersFrom`
-`pick`):
+Add a **Clump**. By default it picks its own clump centers on the scalp (`clumpBy` `count` or
+`size`):
 - `clumpBy` `count`: about `count` clumps (300). `clumpBy` `size`: clumps about `size` apart, so a
   body gets more than a head.
 - `randomness`: 0 evenly spread, 1 random, up to 2 for more clumps and gaps. `centerWeight`
   (mappable) says which strands may be centers.
-- **Your own centers:** connect guides or strands to the `centers` input; this sets `centersFrom`
-  to `inputPoints`. `inputPoints` uses only where the centers are rooted, and each clump follows
-  the hair grown there. `inputCurves` follows the center curves themselves: groomed clump curves,
-  or a Noise on the centers that waves each clump as one. With `pick`, a connected `centers` is
-  ignored; an input mode with nothing connected leaves the strands unclumped. The node's note says
-  so.
+- **Your own centers:** connect guides or strands to the `centers` input; this sets `clumpBy` to
+  `centers`, one clump at each center. Curves shape their clumps (groomed clump curves, or a Noise
+  on the centers that waves each clump as one). Centers that are only points (a Scatter of
+  `length` 0, which connecting a Scatter straight in sets) place the clumps, and each clump follows
+  the hair grown there. Disconnecting the `centers` link sets `clumpBy` back to `count` (undo
+  brings back both). `centers` with nothing connected (a groom saved that way, or a script's
+  disconnect) leaves the strands unclumped; the node's note says so.
+- **Many clumps shaped by a few curves:** connect curves to `centers` (a Noise on a Scatter and
+  Interpolate, or groomed guides), then set `clumpBy` back to `count` or `size`: it picks as many
+  clumps as that asks, each following the curve rooted nearest it. Curves shaped like the hair
+  already (interpolated from the same guides, nothing on them) change little.
 - **Clumps of clumps:** chain Clumps from large to small. Adding a Clump after a Clump sets the
-  second to `upstreamClump`, so its smaller clumps form inside the large ones and never cross their
-  borders. Each keeps its own `clumpChannel` (`clumpId` for the large, `subClumpId` for the small)
+  second's `within` to the first's `clumpChannel`, so its smaller clumps form inside the large ones
+  (each large clump gets its own) and never cross their borders. For noise on the large clumps,
+  connect `Clump -> Noise` to the small Clump's `centers`. Each keeps its own `clumpChannel` (`clumpId` for the large, `subClumpId` for the small)
   so a Twist, Cards or HairColor's `clumpShare` can follow the one it names.
-- **Strand length in a clump:** by default each strand lies along its clump's axis tip to tip
-  (`pastTip` `fit`), so it takes the axis's length as much as it clumps; `extend` keeps each
-  strand's own length instead, carrying a longer one on past the axis's tip.
+- **Strand length in a clump:** with `keepLength` (on by default) each hair keeps its length as it
+  clumps: it follows the shape the profile pulls it to, as tight as the profile says, and a strand
+  pulled far sideways ends a little farther back along its clump. A strand longer than its clump's
+  axis goes on past the axis's tip as the axis bends and twists there (coils keep coiling, waves keep
+  their phase), not straight on; `tipContinuity` says how much of that turning it carries on (1 all,
+  0 straight on, 0.5 half: a looser coil, a lower wave). It is mappable: paint a map where tips curl
+  on and where they run straight. Off, strands take their clump's length, Yeti's and XGen's way (tighter, pointier tips),
+  and `pastTip` (Advanced) says how: `fit` tip to tip along the axis, `extend` keeping each
+  strand's own length past a shorter axis's tip. Clumps stay inside parts, painted regions and
+  tube guides on their own.
+- **Clumps saved by an earlier GroomLab** keep their look and their settings (`centersFrom`,
+  `respectParts`, `regionChannel`, `followTubes`), shown only on them.
+  **Upgrade Node** turns them into today's Clump: `centersFrom` `inputPoints` or `inputCurves`
+  becomes `clumpBy` `centers`, `upstreamClump` becomes `within`.
 - **Paint clumping:** right-click `strength` > **Paint > On Guides**. Children and strands inherit
   what you paint.
 - **Parting around whiskers, horns, eyes:** a negative `strength` (down to -1) pushes strands
-  within `repelRadius` away from the centers. Feed the whiskers' guides as `centers` with
-  `centersFrom` `inputCurves`, and keep the radius small. Click the field and type a negative value,
+  within `repelRadius` away from the centers. Feed the whiskers' guides as `centers` (`clumpBy`
+  `centers`), and keep the radius small. Click the field and type a negative value,
   or right-click it for **Set Range**.
 - **Locks and ribbons:** `volumize` gathers strands into round locks instead of onto the center
   (dreads, wet strings), `volumizeProfile` shaping the lock root to tip; a **Twist** node after it
@@ -354,6 +379,11 @@ Add a **Clump**. By default it picks its own clump centers among the strands (`c
 
 - **Noise** for waves and frizz: a small `fraction` with a high `frequency` gives frizz;
   `mode` `kinky` makes sharp random kinks.
+- **Noise frequency** counts waves per scene unit along the hair, so longer hair gets more waves.
+  `frequencyPer` `strand` (Advanced) gives every strand `frequency` waves whatever its length, as
+  Noise nodes saved by an earlier GroomLab (before Noise 3) did. **Upgrade Node** on such a node sets
+  it, and keeps its `frequency`, `octaves` and `keepLength`, so it looks as it did (new nodes start
+  at 1 octave, keepLength on).
 - **Curl:** `shape` makes helixes, waves, zigzags (kinky hair) or coils (coily hair, a few strand
   widths across: put a Width before it). `coherence` `clump` curls each clump as one (ringlets,
   after a Clump). `frequencyProfile` tightens or loosens the curls along the strand; `spacingRandom`

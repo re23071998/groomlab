@@ -109,6 +109,10 @@ public:
     // `key` too (contentHash, sideHash): a Part node's strength, number or map, softening them. Made
     // firmer by firmness given before (a compound's Part nodes and those after it): the firmest counts.
     std::shared_ptr<const PartLines> withFirmness(Firmness firmness, std::uint64_t key) const;
+    // The lines of every set in `sets` as one, in their order (each keeps its parts' names, strengths
+    // and firmness): the painted parts and those Part nodes of partsFrom auto found before a node
+    // (Graph: the "parts" external). Null without any line; the one set itself when only it has some.
+    static std::shared_ptr<const PartLines> joined(const std::vector<std::shared_ptr<const PartLines>>& sets);
     // Part `part`'s strength (Part::strength), 1 for none.
     float strengthOf(int part) const {
         return part >= 0 && static_cast<std::size_t>(part) < strengths_.size() ? strengths_[static_cast<std::size_t>(part)] : 1.0f;
@@ -127,6 +131,7 @@ public:
     std::uint64_t sideHash() const { return sideHash_; }
 
 private:
+    PartLines() = default;
     // A box over the rest segments [first, last) of a part's line; leaves hold a few segments,
     // inner nodes two children (indices into the part's tree, root first).
     struct SegmentNode {
@@ -160,6 +165,11 @@ using PartsPtr = std::shared_ptr<const PartLines>;
 // it, however it was made (guides interpolated, a Flow node along painted arrows, brushes).
 //  1. Each strand's direction is spread to its root triangle's corners (barycentric weights), and
 //     the vertices' sums are gathered into small cells of the scalp (an eighth of the radius R).
+//     `atRoots`: the roots themselves are gathered instead (a Part 4's), so dense hair on a scalp
+//     coarser than R is seen (spread to vertices farther apart than R, no crossing has hair near
+//     it on both sides). `wholeLength`: each strand's direction is root to tip on the tangent
+//     plane over its length rather than its first segment's (a Part 4's), so hair leaving the
+//     scalp together and combed apart along its length splits.
 //  2. The field at every vertex is the cells' sums within R, weighted (1 - d^2/R^2)^2 and by how
 //     much their normals face the vertex's, laid on its tangent plane: smooth, so a small edit of
 //     the hair moves it a little. R is 5% of the scalp's size (the square root of its area), at
@@ -177,13 +187,20 @@ using PartsPtr = std::shared_ptr<const PartLines>;
 //     coarse scalp); in each joined set the longest path (two sweeps of shortest paths) is a
 //     part, the split edges joined to it dropped, until what is left is shorter than `minLength`
 //     (a share of the scalp's size). A whorl's center splits over a few edges only.
-//  5. Each part is resampled every R/2 and smoothed (four passes of 1/4, 1/2, 1/4, the ends kept),
-//     then bound to the scalp's closest points.
+//  5. Each part is resampled every R/2 and smoothed (`smoothness` x 16 passes of 1/4, 1/2, 1/4, a
+//     share of one the last, the ends kept: four at the default 0.25).
+//     Each point then moves across the line onto the split between the roots near it (within R/2
+//     along the line and R of it): the offset, within R/2, that best divides those flowing back
+//     from those flowing on, each weighed by how much it flows across (the middle of the best
+//     gap), since step 3's smoothed field can lean a root spacing to one side where the strands
+//     are few (guides). The offsets smoothed as the line was (its ends too), the part is bound to the
+//     scalp's closest points.
 // The radius is the whole scalp's: a small patch of hair on a big scalp (a head's on a body) is
 // smoothed at the big scalp's scale. Parts closer together than about R merge.
 // Pure and deterministic: the same strands and scalp give the same parts, at any thread count,
 // and k times as big a groom gives the same parts k times as big. Empty without strands rooted on
 // the scalp or without a split.
-PartSet findAutoParts(const StrandSet& strands, const ScalpMesh& scalp, float splitAngleDegrees, float minLength);
+PartSet findAutoParts(const StrandSet& strands, const ScalpMesh& scalp, float splitAngleDegrees, float minLength,
+                      float smoothness = 0.25f, bool atRoots = false, bool wholeLength = false);
 
 }  // namespace groomlab

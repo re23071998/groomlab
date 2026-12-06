@@ -12,6 +12,7 @@
 #include "groomlab/guide_hierarchy.h"
 #include "groomlab/hair_color.h"
 #include "groomlab/parts.h"
+#include "groomlab/profile.h"
 #include "groomlab/paths.h"
 #include "groomlab/simulation.h"
 
@@ -309,7 +310,8 @@ void bindSession(py::module_& m) {
         .def(
             "view",
             [](GroomSession& s, float density, double time, double pointBudget, const std::string& viewNode, float sculptDensity,
-               bool buildCards, bool wantCards, float cardDensity, bool gameExport, bool wantStrands, const std::string& braidTubes) {
+               bool buildCards, bool wantCards, float cardDensity, bool gameExport, bool wantStrands, const std::string& braidTubes,
+               int sculptSegments) {
                 ViewRequest request;
                 request.wantStrands = wantStrands;
                 request.braidTubes = braidTubes;
@@ -318,6 +320,7 @@ void bindSession(py::module_& m) {
                 request.pointBudget = pointBudget;
                 request.viewNode = viewNode;
                 request.sculptDensity = sculptDensity;
+                request.sculptSegments = sculptSegments;
                 request.buildCards = buildCards;
                 request.wantCards = wantCards;
                 request.cardDensity = cardDensity;
@@ -332,8 +335,8 @@ void bindSession(py::module_& m) {
             py::arg("density") = 1.0f, py::arg("time") = 0.0, py::arg("point_budget") = 0.0, py::arg("view_node") = std::string{},
             py::arg("sculpt_density") = 1.0f, py::arg("build_cards") = false, py::arg("want_cards") = false,
             py::arg("card_density") = 1.0f, py::arg("game_export") = false, py::arg("want_strands") = true,
-            py::arg("braid_tubes") = std::string{},
-            "Evaluates and returns a ViewResult (game_export: for a game engine, the Output's rootDepth left off; want_strands false: "
+            py::arg("braid_tubes") = std::string{}, py::arg("sculpt_segments") = kSculptSegments,
+            "Evaluates and returns a ViewResult (sculpt_segments: the most segments a strand carries while a stroke is live, 0 none; game_export: for a game engine, the Output's rootDepth left off; want_strands false: "
             "the strands as they were, nothing of the graph evaluated; braid_tubes: the Braid nodes whose tubes show, their inputs "
             "evaluated whatever else is asked). Never raises for the graph: failures are in errors.")
         .def(
@@ -471,6 +474,16 @@ void bindSession(py::module_& m) {
         .def_property_readonly("rest_evaluations", &GroomSession::restEvaluations,
                                "How many times the rest pose was evaluated (Instance nodes pinned or fitted to rest lengths).");
     m.attr("Groom") = m.attr("GroomSession");
+
+    // The profiler (profile.h): where evaluations' time goes, by phase, for probes and benchmarks.
+    m.def("set_profile_enabled", &setProfileEnabled, py::arg("on"),
+          "Turns the phase profiler on or off (on at start with GROOMLAB_PROFILE=1).");
+    m.def("profile_report", [] {
+        py::list out;
+        for (const ProfileEntry& e : profileReport()) out.append(py::make_tuple(e.label, e.milliseconds, e.calls));
+        return out;
+    }, "[(label, milliseconds, calls)] since the last profile_reset, in the order first recorded.");
+    m.def("profile_reset", &profileReset, "Clears the profiler's table.");
 
     // The Simulate node's one-click settings (simulation.h simulatePresets), every host's.
     m.def(

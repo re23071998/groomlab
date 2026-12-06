@@ -693,15 +693,30 @@ class GraphTest(SceneMixin, unittest.TestCase):
         self.assertEqual(params["Clump"]["clumpBy"]["showWhen"], {"param": "centersFrom", "in": ["pick", "upstreamClump"]})
         self.assertEqual(params["Clump"]["centersFrom"]["choices"],
                          ["pick", "inputPoints", "inputCurves", "upstreamClump", "upstreamClumpCurves"])
+        self.assertEqual(params["Clump"]["clumpBy"]["choices"], ["count", "size", "centers"])
+        self.assertEqual(params["Clump"]["within"]["default"], "")
+        self.assertNotIn("axisFrom", params["Clump"])
+        # keepLength stays a choice (Yeti's and XGen's clumping have it off); pastTip only matters off.
+        self.assertNotIn("retiredIn", params["Clump"]["keepLength"])
+        self.assertEqual(params["Clump"]["pastTip"]["showWhen"], {"param": "keepLength", "in": ["false"]})
+        self.assertIn("retiredIn", params["Clump"]["centersFrom"])
         # A link drawn by hand into a picking Clump's centers sets it to take them; plain connect does not.
         edit = gl.GraphEdit(json.dumps({"version": 1, "nodes": [
             {"name": "s", "type": "Scatter"}, {"name": "c", "type": "Clump"}, {"name": "g", "type": "ToGuides"}],
             "connections": [{"from": "s", "to": "c", "input": "strands"}, {"from": "s", "to": "g", "input": "strands"}]}))
         edit.connect("g", "c", "centers")
-        self.assertNotEqual(json.loads(edit.to_json())["nodes"][1].get("params", {}).get("centersFrom"), "inputPoints")
+        self.assertNotEqual(json.loads(edit.to_json())["nodes"][1].get("params", {}).get("clumpBy"), "centers")
         self.assertTrue(edit.connect_by_hand("g", "c", "centers"))
-        self.assertEqual(json.loads(edit.to_json())["nodes"][1]["params"]["centersFrom"], "inputPoints")
+        self.assertEqual(json.loads(edit.to_json())["nodes"][1]["params"]["clumpBy"], "centers")
         self.assertFalse(edit.connect_by_hand("g", "c", "centers"))  # already taking them
+        # Taken away by hand: nothing linked, it picks its own again (clumpBy count); plain disconnect
+        # leaves it.
+        self.assertTrue(edit.disconnect_by_hand("c", "centers"))
+        self.assertEqual(json.loads(edit.to_json())["nodes"][1]["params"]["clumpBy"], "count")
+        self.assertFalse(edit.disconnect_by_hand("c", "centers"))
+        self.assertTrue(edit.connect_by_hand("g", "c", "centers"))
+        self.assertTrue(edit.disconnect("c", "centers"))
+        self.assertEqual(json.loads(edit.to_json())["nodes"][1]["params"]["clumpBy"], "centers")
         # From a Guides node (through a curve node after it too): each clump along its guide.
         for source in ("guides", "wave"):
             edit = gl.GraphEdit(json.dumps({"version": 1, "nodes": [
@@ -709,7 +724,7 @@ class GraphTest(SceneMixin, unittest.TestCase):
                 {"name": "wave", "type": "Noise"}],
                 "connections": [{"from": "s", "to": "c", "input": "strands"}, {"from": "guides", "to": "wave", "input": "strands"}]}))
             self.assertTrue(edit.connect_by_hand(source, "c", "centers"), source)
-            self.assertEqual(json.loads(edit.to_json())["nodes"][1]["params"]["centersFrom"], "inputCurves", source)
+            self.assertEqual(json.loads(edit.to_json())["nodes"][1]["params"]["clumpBy"], "centers", source)
         # Guides a GuideCache or a Simulate node moves, or an ImportCurves' (through a curve node too):
         # each clump along its guide as well.
         for kind in ("GuideCache", "Simulate", "ImportCurves"):
@@ -720,7 +735,7 @@ class GraphTest(SceneMixin, unittest.TestCase):
                     "connections": [{"from": "s", "to": "c", "input": "strands"},
                                     {"from": "moved", "to": "wave", "input": "strands"}]}))
                 self.assertTrue(edit.connect_by_hand(source, "c", "centers"), (kind, source))
-                self.assertEqual(json.loads(edit.to_json())["nodes"][1]["params"]["centersFrom"], "inputCurves",
+                self.assertEqual(json.loads(edit.to_json())["nodes"][1]["params"]["clumpBy"], "centers",
                                  (kind, source))
         self.assertEqual(params["Clump"]["flatness"]["default"], 0.0)
         self.assertEqual(params["Noise"]["mode"]["default"], "smooth")
@@ -1346,7 +1361,9 @@ class ExtrasTest(SceneMixin, unittest.TestCase):
         self.assertEqual(len(found), 1)
         lines = gl.PartLines(found, head)
         self.assertEqual(lines.names, ["auto1"])
-        self.assertTrue(all(abs(q.x) < 0.06 for q in lines.lines[0]))
+        # On the center line between the two sides' roots over the cap; past its rim (y 0.3), where
+        # the part ends among few roots, nearly.
+        self.assertTrue(all(abs(q.x) < (0.03 if q.y > 0.3 else 0.08) for q in lines.lines[0]))
         # The strands as guides, interpolated, into a Part node in flow mode: part_lines gives the
         # lines it opens (what a host draws for it), found in the strands it takes.
         guides = gl.GuideSet()
@@ -1358,7 +1375,8 @@ class ExtrasTest(SceneMixin, unittest.TestCase):
             "nodes": [{"name": "scalp", "type": "Scalp"}, {"name": "guides", "type": "Guides"},
                       {"name": "scatter", "type": "Scatter", "params": {"density": 600.0}},
                       {"name": "interpolate", "type": "Interpolate"},
-                      {"name": "part", "type": "Part", "params": {"partsFrom": "auto"}}, {"name": "output", "type": "Output"}],
+                      {"name": "part", "type": "Part", "version": 3, "params": {"partsFrom": "auto"}},
+                      {"name": "output", "type": "Output"}],
             "connections": [{"from": "scalp", "to": "scatter", "input": "scalp"},
                             {"from": "scatter", "to": "interpolate", "input": "strands"},
                             {"from": "guides", "to": "interpolate", "input": "guides"},
@@ -1373,7 +1391,46 @@ class ExtrasTest(SceneMixin, unittest.TestCase):
         self.assertIsInstance(drawn, gl.PartLines)
         interpolated = doc.graph.evaluate_strands(doc.nodes_by_name["interpolate"], ctx)
         self.assertEqual(drawn.content_hash(), gl.PartLines(gl.auto_parts(interpolated, head, 90.0, 0.15), head).content_hash())
-        self.assertTrue(all(abs(q.x) < 0.1 for q in drawn.lines[0]))
+        # (Below the cap's rim, with no guides, the strands blend the nearest ones: a softer split.)
+        self.assertTrue(all(abs(q.x) < (0.08 if q.y > 0.3 else 0.15) for q in drawn.lines[0]))
+        # On the guides before Interpolate (finding alone): it finds them in the guides, and a painted
+        # Part after Interpolate opens those (the painted parts with what auto Parts before it found).
+        on_guides = gl.load_graph_json({
+            "version": 1,
+            "nodes": [{"name": "scalp", "type": "Scalp"}, {"name": "guides", "type": "Guides"},
+                      {"name": "find", "type": "Part", "version": 3, "params": {"partsFrom": "auto", "strength": 0.0}},
+                      {"name": "scatter", "type": "Scatter", "params": {"density": 600.0}},
+                      {"name": "interpolate", "type": "Interpolate"},
+                      {"name": "part", "type": "Part"}, {"name": "output", "type": "Output"}],
+            "connections": [{"from": "scalp", "to": "scatter", "input": "scalp"},
+                            {"from": "scatter", "to": "interpolate", "input": "strands"},
+                            {"from": "guides", "to": "find", "input": "strands"},
+                            {"from": "find", "to": "interpolate", "input": "guides"},
+                            {"from": "scalp", "to": "interpolate", "input": "scalp"},
+                            {"from": "interpolate", "to": "part", "input": "strands"},
+                            {"from": "part", "to": "output", "input": "strands"}],
+            "output": "output"})
+        found = on_guides.graph.part_lines(on_guides.nodes_by_name["find"], ctx)
+        opened = on_guides.graph.part_lines(on_guides.nodes_by_name["part"], ctx)
+        self.assertIsInstance(found, gl.PartLines)
+        self.assertEqual(opened.content_hash(), found.content_hash())
+        # A Part 4 set to auto after Interpolate (issue 168) finds them where the strands it takes
+        # split (the flow gathered at the roots), as Interpolate makes them with none.
+        after = gl.load_graph_json({
+            "version": 1,
+            "nodes": [{"name": "scalp", "type": "Scalp"}, {"name": "guides", "type": "Guides"},
+                      {"name": "scatter", "type": "Scatter", "params": {"density": 600.0}},
+                      {"name": "interpolate", "type": "Interpolate"},
+                      {"name": "part", "type": "Part", "params": {"partsFrom": "auto"}}, {"name": "output", "type": "Output"}],
+            "connections": [{"from": "scalp", "to": "scatter", "input": "scalp"},
+                            {"from": "scatter", "to": "interpolate", "input": "strands"},
+                            {"from": "guides", "to": "interpolate", "input": "guides"},
+                            {"from": "scalp", "to": "interpolate", "input": "scalp"},
+                            {"from": "interpolate", "to": "part", "input": "strands"},
+                            {"from": "part", "to": "output", "input": "strands"}],
+            "output": "output"})
+        split = gl.PartLines(gl.auto_parts(interpolated, head, 90.0, 0.15, 0.25, True, True), head)
+        self.assertEqual(after.graph.part_lines(after.nodes_by_name["part"], ctx).content_hash(), split.content_hash())
 
     def test_flow(self):
         flow = gl.FlowSet()
@@ -1699,6 +1756,19 @@ class ExtrasTest(SceneMixin, unittest.TestCase):
             shutil.rmtree(folder, ignore_errors=True)
         with self.assertRaises(ValueError):
             gl.bake_scalp_textures(strands, self.scalp)  # no UVs
+        # The cards' coverage error: a score per card, the groom's, the worst first, the text hosts show.
+        coverage = gl.measure_card_coverage(cards, strands)
+        self.assertEqual(len(coverage.cards), cards.card_count)
+        self.assertEqual(coverage.views, 13)
+        self.assertEqual(len(gl.card_coverage_views()), 13)
+        self.assertTrue(0.0 < coverage.total.iou <= 1.0)
+        self.assertAlmostEqual(coverage.cards[0].error, 1.0 - coverage.cards[0].iou, places=6)
+        self.assertEqual(sorted(coverage.worst), list(range(cards.card_count)))
+        self.assertTrue(gl.card_coverage_matches(coverage, cards))
+        self.assertIn("Coverage", gl.card_coverage_text(cards, coverage))
+        self.assertEqual(json.loads(gl.card_coverage_json(cards, coverage, 2))["cards"], cards.card_count)
+        self.assertEqual(len(gl.card_coverage_color(0.9)), 3)
+        self.assertGreater(len(gl.card_fit_distances(strands, cards)), 0)
         # Cards through the graph: EvalContext.build_cards.
         doc = gl.load_graph_json(LOOK_GRAPH)
         doc.add_node("cards", "Cards")

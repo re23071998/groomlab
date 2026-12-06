@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -10,7 +11,8 @@ namespace groomlab {
 // editor): its categories in the order a groom is built, each node type's category, its display
 // label, a line on what it does and the words a search finds it by. operatorSpecsJson writes
 // these into each spec ("category", "categoryTitle", "categoryOrder", "order", "label",
-// "keywords", "hidden", "description"), so no host keeps its own list.
+// "keywords", "hidden", "description", and "quick" for quickNodeTypes()' place), so no host keeps
+// its own list.
 //
 // Each type gives its own (NodeInfo) where it registers (OperatorRegistry::registerType, in the
 // operator's source file); the menu's order within a category is builtin_operators.inc's.
@@ -38,6 +40,12 @@ struct NodeInfo {
     std::string label;        // what every host shows ("Linked Groom"); empty: the type's words spaced
     bool hidden = false;      // not in the add-node menu: made by grouping or by a compound, or kept for saved grooms
 };
+
+// The Graph Editor bar's row of node buttons (every host's, beside Add Node): the types placed most
+// often, in the order shown. A click adds one as the Add Node menu does (after the selected node);
+// the menu keeps them too. Each button shows the type's glyph (ui_node_<Type>.svg, written by
+// tools/make_icons.py) in its category's color. Each one's spec carries its place as "quick".
+const std::vector<std::string>& quickNodeTypes();
 
 // The registered type's info, or null for a type the registry does not know.
 const NodeInfo* nodeInfo(const std::string& type);
@@ -71,5 +79,21 @@ NodeSearchWords nodeSearchWords(const std::string& specJson);
 // (2), its params (3), its about (4), anywhere (5; the name counts for each); -1 no match. An empty
 // search: 5.
 int nodeSearchRank(const std::string& text, const NodeSearchWords& words);
+
+// Find Command (every host's search over its commands, brushes and presets). How well `text`
+// matches `query` (0: not at all): 3 where it starts with the query, 2.5 where a word in it does,
+// 2 anywhere else in it, 1 holding the query's letters in order; a query of several words scores
+// its worst word. An empty query: 1. Case is ignored.
+double commandMatchScore(const std::string& query, const std::string& text);
+struct CommandEntry {
+    std::string label;   // "Export Alembic"
+    std::string detail;  // what it does (its tooltip)
+    bool brush = false;  // a brush (the rest: commands and presets)
+};
+constexpr std::size_t kCommandsShown = 12;
+// The entries Find Command lists for `query`, by their index in `entries`: the best matches first
+// (its label weighs 2, its detail 0.6; ties in list order), at most kCommandsShown. Nothing typed:
+// the first 4 brushes, then the first 6 others.
+std::vector<std::size_t> findCommandShown(const std::string& query, const std::vector<CommandEntry>& entries);
 
 }  // namespace groomlab

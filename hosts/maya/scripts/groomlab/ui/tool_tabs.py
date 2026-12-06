@@ -926,7 +926,6 @@ class GuidesTab(_GroomTab):
 # Paint
 
 
-KIND_LABELS = {"guides": "guides", "vertices": "vertices", "texture": "texture"}
 # The map kinds and values (engine/ui/choices.json's mapKind, mapValues): what each is, said in the
 # New Map dialog, the list's tooltips and Convert to.
 KIND_TIPS = dict((c["value"], c["tip"]) for c in definitions.choices("mapKind"))
@@ -935,6 +934,12 @@ VALUES_TIPS = dict((c["value"], c["tip"]) for c in definitions.choices("mapValue
 KIND_TAGS = dict((c["value"], c.get("tag", c["value"])) for c in definitions.choices("mapKind"))
 VALUES_TAGS = dict((c["value"], c.get("tag", c["value"])) for c in definitions.choices("mapValues"))
 CHANNELS = "rgba"
+# The Paint card's Whole Faces chip (BrushToolSettings::paintWholeFaces): its name and tip on a scalp
+# map, and on a guide map, where the same setting fills whole guides (issue 157).
+WHOLE_FACES = ("Whole faces", "The brush fills the scalp's faces under it all the way, no falloff: masks by face "
+                              "(Shift+drag still smooths)")
+WHOLE_GUIDES = ("Whole guides", "The brush fills each guide it reaches all the way, root to tip, no falloff: masks "
+                                "by guide (Shift+drag still smooths)")
 MISSING_ROLE = QtCore.Qt.UserRole + 3  # a texture map's list row: its image's expected path when it is missing
 IMAGE_FILTER = ("Images (*.png *.jpg *.jpeg *.tga *.bmp *.psd *.gif *.hdr *.pic *.pnm *.pgm *.ppm);;"
                 "PNG (*.png);;All files (*.*)")
@@ -1282,9 +1287,7 @@ class PaintTab(_GroomTab):
         modes = widgets.seg_row(self.mode_buttons.values())  # one of them: segments on a track
         modes.setToolTip(definitions.get("choices/paintMode")["tip"])
         controls.addWidget(modes)
-        self.whole_faces = widgets.chip("Whole faces", "The brush fills the scalp's faces under it all the way, "
-                                          "no falloff: masks by face (a vertex or texture map; Shift+drag still "
-                                          "smooths)", False, "paintWholeFaces")
+        self.whole_faces = widgets.chip(WHOLE_FACES[0], WHOLE_FACES[1], False, "paintWholeFaces")
         self.whole_faces.row = self.whole_faces  # (a chip in the card's toggles row)
         self.whole_faces.toggled.connect(self.whole_faces_changed)
         self.value = widgets.SoftSlider(1.0, 0.0, 1.0, minimum=0.0, maximum=1.0, key=None, label="Value")
@@ -1546,6 +1549,13 @@ class PaintTab(_GroomTab):
         if self.owner.tool == "paint":
             self.owner.push(paintMode=self.paint_mode)
 
+    def _sync_whole_faces(self):
+        """Whole Faces reads Whole guides on a guide map: the same setting fills each guide the brush
+        reaches, root to tip (issue 157)."""
+        text, tip = WHOLE_GUIDES if self.current_kind() == "guides" else WHOLE_FACES
+        self.whole_faces.setText(text)
+        self.whole_faces.setToolTip(tip)
+
     def whole_faces_changed(self, on):
         self.paint_whole_faces = bool(on)
         if self.owner.tool == "paint":
@@ -1683,6 +1693,7 @@ class PaintTab(_GroomTab):
             self.users.setText("")
             return
         self._sync_color_controls()
+        self._sync_whole_faces()
         self.owner.sync_alpha()  # a scalp map takes an alpha, a guide map not
         if push and name and self.owner.tool == "paint":
             self.owner.push(attribute=name, **self.context_flags())
@@ -2077,6 +2088,13 @@ class CorrectivesBox(_GroomTab):
                                        "back when it ends)")
         self.sculpt_density.committed.connect(self.set_sculpt_density)
         rows.addWidget(self.sculpt_density)
+        self.sculpt_segments = widgets.SoftSlider(32, 0, 64, integer=True, minimum=0, maximum=1024, key=None,
+                                                  default=32, label="Strand points")
+        self.sculpt_segments.setObjectName("sculptSegments")
+        self.sculpt_segments.setToolTip("The most segments each strand carries while a stroke is live, so dabs "
+                                        "evaluate faster (every point comes back when it ends; 0: all of them)")
+        self.sculpt_segments.committed.connect(self.set_sculpt_segments)
+        rows.addWidget(self.sculpt_segments)
         self.display_section = widgets.Section("Display while sculpting", display, expanded=False)
         self.display_section.setObjectName("sculptDisplaySection")
         column.addWidget(self.display_section)
@@ -2179,13 +2197,14 @@ class CorrectivesBox(_GroomTab):
             QtCore.QTimer.singleShot(0, self._changed)
 
     def sync_display(self):
-        """Display while sculpting: the groom's sculptDisplay and sculptDensity."""
+        """Display while sculpting: the groom's sculptDisplay, sculptDensity and sculptSegments."""
         from maya import cmds
         if not self.groom:
             return
         try:
             mode = cmds.getAttr(self.groom + ".sculptDisplay")
             density = cmds.getAttr(self.groom + ".sculptDensity")
+            segments = cmds.getAttr(self.groom + ".sculptSegments")
         except (RuntimeError, ValueError, TypeError):
             return
         values = [c["value"] for c in definitions.choices("sculptDisplay")]
@@ -2195,6 +2214,8 @@ class CorrectivesBox(_GroomTab):
             self.sculpt_display.blockSignals(False)
         if density is not None and not self.sculpt_density.busy():
             self.sculpt_density.setValue(float(density))
+        if segments is not None and not self.sculpt_segments.busy():
+            self.sculpt_segments.setValue(int(segments))
 
     def set_sculpt_display(self):
         if self.groom:
@@ -2205,6 +2226,11 @@ class CorrectivesBox(_GroomTab):
         if self.groom:
             from maya import cmds
             self.run(cmds.setAttr, self.groom + ".sculptDensity", float(value))
+
+    def set_sculpt_segments(self, value):
+        if self.groom:
+            from maya import cmds
+            self.run(cmds.setAttr, self.groom + ".sculptSegments", int(round(value)))
 
     def clear_node_edits(self, node=None):
         """A Sculpt node's row: drop the strokes kept in it (the picked row's node by default)."""
@@ -2414,7 +2440,6 @@ class ReferenceTab(_GroomTab):
         super(ReferenceTab, self).__init__(owner)
         from groomlab import reference
         self.ref = reference
-        self._thumbs = {}   # (path, mtime) -> QIcon
         self._rows = None   # what the list shows
         self._shown = None  # what the controls and pairs show
         # No scroll area of its own: the Groom Tools' column scrolls (a second one inside it clipped
@@ -2534,20 +2559,6 @@ class ReferenceTab(_GroomTab):
                 self.list.setCurrentRow(i)
                 return True
         return False
-
-    def _thumbnail(self, path):
-        from groomlab.ui.qt import QtGui
-        try:
-            key = (path, os.path.getmtime(path))
-        except OSError:
-            return QtGui.QIcon()
-        if key not in self._thumbs:
-            size = self.list.iconSize()
-            image = QtGui.QImage(path)
-            pixmap = QtGui.QPixmap.fromImage(image.scaled(size, QtCore.Qt.KeepAspectRatio,
-                                                          QtCore.Qt.SmoothTransformation)) if not image.isNull() else None
-            self._thumbs[key] = QtGui.QIcon(pixmap) if pixmap is not None else QtGui.QIcon()
-        return self._thumbs[key]
 
     def refresh(self):
         """The list of references (rebuilt when they change), then the picked one's controls."""

@@ -52,10 +52,20 @@ class TexturePreview;  // scalp_paint.h: a texture map's live image
 // cardDensity plus the cards) took no longer than this; slower grooms catch up at the end.
 constexpr double kLiveCardBuildBudgetMs = 250.0;
 
+// The segments a strand carries at most while a brush stroke is live, unless the host asks
+// otherwise (ViewRequest::sculptSegments).
+constexpr int kSculptSegments = 32;
+
 // What to evaluate.
 struct ViewRequest {
     float density = 1.0f;        // the graph's preview density (EvalContext::previewDensity)
     float sculptDensity = 1.0f;  // multiplies `density` while a stroke is live (hasPreview)
+    // While a stroke is live, each strand carries at most this many segments (EvalContext::
+    // strokeSegments: every Scatter and every Resample of strands capped; the guides the brush
+    // edits keep theirs), evaluated on the stroke's document of its own (as for sculptDensity), so
+    // the release evaluates the view's document at the graph's own resolution, as before the stroke.
+    // 0: the graph's own throughout. A graph asking for no more than this evaluates as it is.
+    int sculptSegments = kSculptSegments;
     // While a drag the CPU evaluates is on (setCpuDrag), the view holds about this many strands at most:
     // a groom whose last full view showed more is evaluated thinned for the drag (its density
     // times this over that count), on a document of its own (the view's cache stays for the
@@ -176,6 +186,10 @@ struct ViewResult {
     HierarchyPtr drawn() const { return drawnHierarchy ? drawnHierarchy : hierarchy; }
     HierarchyPtr authoredHierarchy;  // as stored, rooted on the scalp (null without guide data)
     PartsPtr parts;                  // bound to the scalp (the preview's while set); null without
+    // The lines the Part nodes of partsFrom auto making the strands shown found in them (Graph::
+    // foundParts), drawn as `parts` are (every host's viewport). Null without; while a host runs
+    // the strands itself (a stroke, ViewRequest::stopAt), the last evaluation's.
+    PartsPtr foundParts;
     FlowPtr flow;
     std::shared_ptr<const CardMesh> cards;  // wantCards: the Cards nodes' cards, laid out (null without)
     StrandsPtr cardStrands;                 // what they were built from
@@ -206,6 +220,11 @@ struct HairLook {
     bool iridescent = false;
     std::array<float, 3> iridescenceColor{0.05f, 0.55f, 0.2f};
     float iridescenceShift = 0.3f;
+    // Whether a FeatherColor making the output gives the feathers an underside (its underStrength
+    // above 0, or a map): the strands then carry export_view.h's kUnderColorChannels and
+    // kUnderMixChannel, and the hosts' hair shading picks by the side of the vane seen
+    // (hair_color.h undersideWeight; create_hair_shader's underside network).
+    bool underside = false;
     // Whether a color node makes the output (HairColor, Bands, FeatherColor): the strands' RGB
     // (a hair color, hair_color.h: HairColor's pigment and dye already in it) is then the hair's
     // color, as create_hair_shader gives it to aiStandardHair as its base color over no melanin;
@@ -772,7 +791,8 @@ public:
     HairLook hairLook() const;
     // The look as JSON for hosts (Maya's groomLabGraphStats -hairLook, Blender's evaluate): the
     // HairLook's fields (node, specular, roughness, specularRandom, roughnessRandom, tilt, dye,
-    // colorsByRgb, colorBlends, iridescent, iridescenceColor, iridescenceShift, wet),
+    // colorsByRgb, colorBlends, iridescent, iridescenceColor, iridescenceShift, underside, wet;
+    // undersideBand: hair_color.h kUndersideBand),
     // "lobes" (hair_color.h hairLobes: specularTint, roughness, azimuthalRoughness, ior, shift), and
     // the params of the nodes it comes from, inner ones with their compound's exposed params set
     // (graph_io.h paramsJson): "hairColorParams" and "renderDataParams" (the first HairColor and
@@ -843,6 +863,12 @@ public:
     static constexpr std::size_t kBraidTubePoints = 400000;
     // `around`: the points round a ring (0: each node's own, braidTubesAround).
     std::shared_ptr<const BraidTubeMesh> braidTubeMesh(const std::string& shown, int around = 0) const;
+    // Show Guides: the guides of the nodes `shown` names (DisplaySettings::braidTubes) that give
+    // guides carrying no tubes (a To Guides node, a Curl on one: GraphEdit::braidTubesAsGuides), as
+    // their last results left them (read, never evaluated), each set carried to the scalp now while
+    // following it: what a host draws as guides (DisplayInputs::shownGuides, in each set's display
+    // color). Kept while those results and the scalp stay (the same sets handed back). Empty: none.
+    std::vector<GuidesPtr> shownNodeGuides(const std::string& shown) const;
     // How many times braidTubeMesh built a mesh (tests and profiles: a cache hit leaves it).
     std::size_t braidTubeBuilds() const { return braidTubeBuilds_; }
     // The braids' parent tubes (issue 148, braid_tubes.h braidPathTubes): every Braid node of the
@@ -947,19 +973,23 @@ private:
         bool valid = false;
         std::uint64_t doc = 0, evaluation = 0, strokeDoc = 0;
         float density = 0.0f;
+        int segments = 0;
         double budget = 0.0, time = 0.0;
         std::string node;
         bool viewport = false, liveDrag = false;
         std::size_t evaluations = 0;
         bool sameAsks(const WarmedFor& o) const {
             return valid && o.valid && doc == o.doc && evaluation == o.evaluation &&
-                   strokeDoc == o.strokeDoc && density == o.density && budget == o.budget && time == o.time &&
+                   strokeDoc == o.strokeDoc && density == o.density && segments == o.segments && budget == o.budget && time == o.time &&
                    node == o.node && viewport == o.viewport && liveDrag == o.liveDrag;
         }
     };
     WarmedFor warmedFor_;
     WarmedFor warmAsk(const ViewRequest& request, std::uint64_t doc, std::uint64_t evaluation) const;
     bool warmedAlready(const ViewRequest& request) const;
+    // A live stroke's segment cap for this request (EvalContext::strokeSegments): its sculptSegments
+    // when the graph asks for more somewhere (a Resample of strands, a Scatter's own), else 0.
+    int strokeSegmentsFor(const ViewRequest& request) const;
     bool viewSculpt_ = false;                   // the last view evaluated sculptDoc_
     bool strokeLent_ = false;                   // sculptDoc_ is a dab's run's (detachStroke)
     std::uint64_t graphGeneration_ = 0;         // each graph set (what a lent stroke document was made of)
@@ -1222,9 +1252,14 @@ private:
     // params and node versions, their inputs as last evaluated, the scalp; 0: no such node with
     // strands): braidTubeMesh's key and what evaluate moves ViewVersions::braidTubes by. `nodes`:
     // each node and its inputs.
-    // (`guides`: the nodes shown that give guides, their last results: their tubes, guideTubes.)
+    // (`guides`: the nodes shown that give guides, their last results: their tubes, guideTubes.
+    // `lines`: those whose guides carry no tubes, drawn as guides (shownNodeGuides); keyed only
+    // when asked for, so the tube mesh is not built again when only they change.)
     std::uint64_t braidTubesSource(const std::string& shown, std::vector<std::pair<const Operator*, std::vector<Value>>>* nodes,
-                                   std::vector<GuidesPtr>* guides = nullptr) const;
+                                   std::vector<GuidesPtr>* guides = nullptr, std::vector<GuidesPtr>* lines = nullptr) const;
+    // shownNodeGuides as last made, and its key (braidTubesSource's with `lines`).
+    mutable std::vector<GuidesPtr> shownNodeGuides_;
+    mutable std::uint64_t shownNodeGuidesKey_ = 0;
     std::uint64_t braidTubesShown_ = 0;  // braidTubesSource at the last evaluation
     mutable std::size_t braidTubeBuilds_ = 0;
     mutable std::shared_ptr<const BraidPathTubes> braidParentTubes_;  // braidParentTubes as last made

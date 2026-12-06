@@ -69,27 +69,36 @@ public:
     // unknown node, input or output, types that do not fit, or a cycle.
     void connect(const std::string& src, const std::string& dst, const std::string& input, const std::string& output = {});
     // A link the user drew in an editor (every host's): connect, then a node whose dropdown says
-    // whether it uses that input set to use it: a Clump of centersFrom pick fed centers takes them
-    // (inputPoints; guides, a Guides node's, an ImportCurves', a GuideCache's or a Simulate's, through
-    // any curve nodes after them: inputCurves, each clump along its guide), a Cards node of
-    // cardsFrom strands fed guides lays its cards along them (guides).
+    // whether it uses that input set to use it: a Clump fed centers takes them (the hair as a Clump
+    // made it, a Noise on it say: it keeps picking, within that Clump's clumps, each clump along the
+    // linked curve nearest; any other curves: clumpBy centers, one clump along each, a Scatter
+    // straight in that feeds nothing else set to length 0, points that only place them; a Clump
+    // saved before version 4: centersFrom upstreamClump, upstreamClumpCurves, inputCurves from
+    // guides, else inputPoints), a Cards node of cardsFrom strands fed guides lays its cards along
+    // them (guides).
     // A Value node no link leaves yet, drawn into a param's input, takes that param's kind first
-    // (valueKindForInput). Disconnecting changes nothing back; connect alone (pastes, compounds,
-    // scripts, loading) never changes a param. True when a param changed.
+    // (valueKindForInput). Connect alone (pastes, compounds, scripts, loading) never changes a
+    // param; disconnectByHand is the way back. True when a param changed.
     bool connectByHand(const std::string& src, const std::string& dst, const std::string& input,
                        const std::string& output = {});
     // A Clump the user just wired into a chain after another Clump (issue #115): its strands
     // coming through that Clump (along each node's first input), it is set to clump inside that
-    // one's clumps (centersFrom upstreamClump, upstreamChannel that Clump's clumpChannel, its own
-    // clumpChannel subClumpId where it would take the same, the nodes after it that read its clumps,
-    // a Curl's coherence clump, following that name); after a Braid (the nearer of the
-    // two), along each braid's sections (upstreamChannel braidSection). Once: only while its
-    // centersFrom is still pick and nothing feeds its centers (a choice the user made stays). connectByHand on a
+    // one's clumps (within that Clump's clumpChannel, its own clumpChannel subClumpId where it would
+    // take the same, the nodes after it that read its clumps, a Curl's coherence clump, following
+    // that name); after a Braid (the nearer of the two), along each braid's sections (within
+    // braidSection; a Clump saved before version 4: centersFrom upstreamClump by upstreamChannel).
+    // Once: only while it still picks (centersFrom pick, clumpBy not centers), within is empty and
+    // nothing feeds its centers (a choice the user made stays). connectByHand on a
     // Clump's strands and the inserts (graph_inserts.h, Add Node After) call it; connect alone
     // never does. True when it changed the node.
     bool adoptUpstreamClump(const std::string& node);
     // Removes what feeds dst's input; false when nothing did.
     bool disconnect(const std::string& dst, const std::string& input);
+    // A link the user took away in an editor (every host's: deleted, cut, dragged off): disconnect,
+    // then a Clump (version 4) left clumping by centers with none linked picks its own again
+    // (clumpBy count). Disconnect alone (scripts, inserts, loading) never changes a param, so a
+    // saved Clump of clumpBy centers with nothing linked loads as saved. False when nothing fed it.
+    bool disconnectByHand(const std::string& dst, const std::string& input);
     // Detach (every host's node menu, Ctrl+Shift+X): takes a node out of the flow as if it were
     // not there, the node kept. What fed its first connected input (in its spec's order) feeds
     // each input the node fed instead, where that fits (connect's checks; an input it does not fit
@@ -214,6 +223,12 @@ public:
     // nodes that have no button now (a node deleted, or made another type: what a host stores after
     // an edit). Both keep the other names' order. A rename: renamedBraidTubes.
     bool braidTubesOffered(const std::string& node) const;
+    // Show Guides: whether the node's button (braidTubesOffered) draws its guides as guides rather
+    // than tubes, an eye on its header: guides that carry no tubes, made from strands (a To Guides
+    // node, a Curl or Sculpt on one; up the guides' chain no Guides node, whose guides carry their
+    // tubes). What it draws is decided by the guides themselves (GroomSession::shownNodeGuides);
+    // this is the button's look. False for a node without the button.
+    bool braidTubesAsGuides(const std::string& node) const;
     // Show on Scalp (every host's eye on a Layers or ColorLayers node, issue #124): whether the node
     // has it. Lit, the scalp shows the node's maps combined (GroomSession::scalpMapView with
     // kNodeMapPrefix + its name), and stays on it while other maps are picked and painted.

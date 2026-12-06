@@ -185,6 +185,7 @@ MObject GroomShape::aDisplayCards;
 MObject GroomShape::aDisplayMesh;
 MObject GroomShape::aCardMaps;
 MObject GroomShape::aDisplayCardTextures;
+MObject GroomShape::aDisplayCardCoverage;
 MObject GroomShape::aDisplayOverlaysOnTop;
 MObject GroomShape::aRenderMode;
 MObject GroomShape::aStrandColorMode;
@@ -198,6 +199,7 @@ MObject GroomShape::aDisplayClumpLod;
 MObject GroomShape::aClumpLodError;
 MObject GroomShape::aSculptDisplay;
 MObject GroomShape::aSculptDensity;
+MObject GroomShape::aSculptSegments;
 MObject GroomShape::aIsolateGroup;
 MObject GroomShape::aGuideColorMode;
 MObject GroomShape::aGuideColorLayer;
@@ -990,6 +992,12 @@ MStatus GroomShape::initialize() {
     nAttr.setMin(0.01);
     nAttr.setMax(1.0);
     nAttr.setStorable(true);
+    // The most segments a strand carries while a stroke is live (ViewRequest::sculptSegments; 0: the graph's own).
+    aSculptSegments = nAttr.create("sculptSegments", "glssg", MFnNumericData::kInt, kSculptSegments, &status);
+    CHECK_MSTATUS_AND_RETURN_IT(status);
+    nAttr.setMin(0);
+    nAttr.setSoftMax(64);
+    nAttr.setStorable(true);
     // A guide group at full color with its child groups, the others dimmed ("": none; Isolate).
     aIsolateGroup = tAttr.create("isolateGroup", "glisg", MFnData::kString, stringData.create(""), &status);
     CHECK_MSTATUS_AND_RETURN_IT(status);
@@ -1178,6 +1186,10 @@ MStatus GroomShape::initialize() {
     aDisplayCardTextures = nAttr.create("displayCardTextures", "gldct", MFnNumericData::kBoolean, true, &status);
     CHECK_MSTATUS_AND_RETURN_IT(status);
     nAttr.setStorable(true);
+    aDisplayCardCoverage = nAttr.create("displayCardCoverage", "gldcv", MFnNumericData::kBoolean, false, &status);
+    CHECK_MSTATUS_AND_RETURN_IT(status);
+    nAttr.setStorable(true);
+    nAttr.setKeyable(false);
     aOutCards = tAttr.create("outCards", "glocd", MFnData::kMesh, MObject::kNullObj, &status);
     CHECK_MSTATUS_AND_RETURN_IT(status);
     tAttr.setWritable(false);
@@ -1217,8 +1229,8 @@ MStatus GroomShape::initialize() {
     tAttr.setHidden(true);
 
     for (MObject* attr : {&aInMesh, &aRestMesh, &aFollowScalp, &aScalpTopology, &aScalpSplit, &aScaleSource, &aScaleReference, &aScaleTransformReference, &aGroomScale, &aScaleArea, &aScaleTransform, &aColliderMeshes, &aExtraScalps, &aRenderDensity, &aRenderWidthScale, &aRenderLengthScale, &aRenderView, &aSimGuides, &aGuideCache, &aGuideCacheObject, &aSimCaches, &aTransferMarkers, &aGuideCurves, &aDriverCurves, &aDriverTwist, &aDriverBind, &aTime, &aGraph, &aGuideData, &aPartData, &aGraphUi, &aViewNode, &aLocked, &aDisplayInstances, &aGuideSelection, &aSoftSelectRadius, &aStrandColorMode, &aStrandColorSource, &aStrandColorMin, &aStrandColorMax, &aDisplayRibbons, &aRibbonWidthScale, &aDisplayWidthCoverage, &aDisplayCoverageDensity, &aDisplayClumpLod, &aClumpLodError, &aDisplayLighting, &aDisplayShadows, &aDisplayHairShading, &aDisplaySelfShadowing, &aDisplayStrandVariation, &aGuideWidth, &aCorrectiveData, &aCorrectiveWeight, &aSculptData, &aSculptNode, &aFlowData, &aDisplayFlow, &aDisplayParts, &aGuideHighlight, &aShotSculpt, &aShotLayer, &aLodDistance, &aLodNear, &aLodFar, &aLodMinDensity,
-                          &aLodWidthCompensation, &aCameraCull, &aCullMargin, &aBackfaceCull, &aBackfaceAngle, &aDisplayColor, &aUseMaterialColor, &aSculptDisplay, &aSculptDensity, &aIsolateGroup, &aGuideColorMode, &aGuideColorLayer, &aGuidePoints, &aGuideSmoothing, &aHiddenGuideGroups, &aTubeViewGroup, &aMixedView, &aGuideGroupColors, &aBraidTubes, &aCardBlock, &aRenderMode, &aGroomFile, &aPreviewDensity, &aPreviewPointBudget, &aDisplayGuides, &aDisplayFrozenGuides, &aHighlightHiddenGuides, &aDisplayHair,
-                          &aDisplayTubes, &aBrushTick, &aCardDensity, &aOutCards, &aOutRachis, &aOutMesh, &aDisplayCards, &aDisplayMesh, &aDisplayCardTextures, &aDisplayOverlaysOnTop, &aCardMaps, &aScalpMaps, &aScalpMapDisplay, &aScalpMapChannel, &aOutStrandCount, &aLastError, &aOutVrayPluginData, &aOutFrame}) {
+                          &aLodWidthCompensation, &aCameraCull, &aCullMargin, &aBackfaceCull, &aBackfaceAngle, &aDisplayColor, &aUseMaterialColor, &aSculptDisplay, &aSculptDensity, &aSculptSegments, &aIsolateGroup, &aGuideColorMode, &aGuideColorLayer, &aGuidePoints, &aGuideSmoothing, &aHiddenGuideGroups, &aTubeViewGroup, &aMixedView, &aGuideGroupColors, &aBraidTubes, &aCardBlock, &aRenderMode, &aGroomFile, &aPreviewDensity, &aPreviewPointBudget, &aDisplayGuides, &aDisplayFrozenGuides, &aHighlightHiddenGuides, &aDisplayHair,
+                          &aDisplayTubes, &aBrushTick, &aCardDensity, &aOutCards, &aOutRachis, &aOutMesh, &aDisplayCards, &aDisplayMesh, &aDisplayCardTextures, &aDisplayCardCoverage, &aDisplayOverlaysOnTop, &aCardMaps, &aScalpMaps, &aScalpMapDisplay, &aScalpMapChannel, &aOutStrandCount, &aLastError, &aOutVrayPluginData, &aOutFrame}) {
         CHECK_MSTATUS_AND_RETURN_IT(addAttribute(*attr));
     }
     // What renders the groom differently (the render's inputs and settings; not the viewport's
@@ -1234,7 +1246,7 @@ MStatus GroomShape::initialize() {
         CHECK_MSTATUS_AND_RETURN_IT(attributeAffects(*input, aOutVrayPluginData));
     }
     for (MObject* input : {&aInMesh, &aRestMesh, &aFollowScalp, &aScalpTopology, &aScaleSource, &aScaleReference, &aScaleTransformReference, &aColliderMeshes, &aColliderMesh, &aColliderName, &aColliderRestMesh,
-                           &aBraidTubes, &aExtraScalps, &aExtraScalpMesh, &aExtraScalpName, &aExtraScalpRestMesh, &aSimGuides, &aSimCurve, &aSimGuideId, &aGuideCache, &aGuideCacheObject, &aSimCaches, &aGuideCurves, &aDriverCurves, &aDriverTwist, &aDriverBind, &aTime, &aGraph, &aGuideData, &aCorrectiveData, &aCorrectiveWeight, &aSculptData, &aSculptNode, &aFlowData, &aPartData, &aPreviewDensity, &aPreviewPointBudget, &aRenderView, &aSculptDensity, &aViewNode, &aBrushTick, &aCardDensity, &aDisplayCards, &aDisplayMesh, &aCardMaps, &aScalpMaps}) {
+                           &aBraidTubes, &aExtraScalps, &aExtraScalpMesh, &aExtraScalpName, &aExtraScalpRestMesh, &aSimGuides, &aSimCurve, &aSimGuideId, &aGuideCache, &aGuideCacheObject, &aSimCaches, &aGuideCurves, &aDriverCurves, &aDriverTwist, &aDriverBind, &aTime, &aGraph, &aGuideData, &aCorrectiveData, &aCorrectiveWeight, &aSculptData, &aSculptNode, &aFlowData, &aPartData, &aPreviewDensity, &aPreviewPointBudget, &aRenderView, &aSculptDensity, &aSculptSegments, &aViewNode, &aBrushTick, &aCardDensity, &aDisplayCards, &aDisplayMesh, &aCardMaps, &aScalpMaps}) {
         CHECK_MSTATUS_AND_RETURN_IT(attributeAffects(*input, aOutStrandCount));
         CHECK_MSTATUS_AND_RETURN_IT(attributeAffects(*input, aLastError));
         CHECK_MSTATUS_AND_RETURN_IT(attributeAffects(*input, aOutCards));
@@ -1885,6 +1897,7 @@ MStatus GroomShape::evaluate(MDataBlock& data, Lane& lane) {
     ViewRequest request;
     request.density = data.inputValue(aPreviewDensity).asFloat();
     request.sculptDensity = data.inputValue(aSculptDensity).asFloat();  // while a brush stroke is live
+    request.sculptSegments = data.inputValue(aSculptSegments).asInt();  // (and its points)
     request.pointBudget = 1.0e6 * std::max(0.0f, data.inputValue(aPreviewPointBudget).asFloat());
     request.viewNode = view;  // the graph editor's "view this node"
     request.time = seconds;
@@ -1937,7 +1950,7 @@ MStatus GroomShape::evaluate(MDataBlock& data, Lane& lane) {
     // evaluation would need Maya for on the worker (a Simulate node steps through the host's feed,
     // the scalp's history is read live) or the cards (outCards, the cards view: built in compute).
     if (offThread && request.wantStrands && !lane.renderView && !meshTouched && request.stopAt.empty() && !session.hasPreview() && historyFrames == 0 &&
-        !request.wantCards && !request.wantStrandMeshes && request.density == lastRequest_.density && request.sculptDensity == lastRequest_.sculptDensity &&
+        !request.wantCards && !request.wantStrandMeshes && request.density == lastRequest_.density && request.sculptDensity == lastRequest_.sculptDensity && request.sculptSegments == lastRequest_.sculptSegments &&
         request.pointBudget == lastRequest_.pointBudget && request.viewNode == lastRequest_.viewNode &&
         request.time == lastRequest_.time && request.hostCarries == lastRequest_.hostCarries &&
         request.cardDensity == lastRequest_.cardDensity && session.simulateNodes().empty() &&
@@ -2236,7 +2249,7 @@ MStatus GroomShape::setDependentsDirty(const MPlug& plug, MPlugArray& affected) 
         plug == aGuideWidth || plug == aGuidePoints || plug == aGuideSmoothing || plug == aHiddenGuideGroups || plug == aTubeViewGroup || plug == aMixedView || plug == aGuideGroupColors || plug == aBraidTubes ||
         plug == aDisplayFlow || plug == aDisplayParts || plug == aDisplayColor ||
         plug == aUseMaterialColor || plug == aDisplayGuides || plug == aDisplayFrozenGuides || plug == aDisplayHair || plug == aDisplayTubes || plug == aDisplayCards || plug == aDisplayMesh ||
-        plug == aDisplayCardTextures || plug == aDisplayOverlaysOnTop || plug == aCardMaps || plug == aScalpMapDisplay || plug == aScalpMapChannel;
+        plug == aDisplayCardTextures || plug == aDisplayCardCoverage || plug == aDisplayOverlaysOnTop || plug == aCardMaps || plug == aScalpMapDisplay || plug == aScalpMapChannel;
     // Inputs: the groom re-evaluates, then redraws.
     const bool input =
         plug == aInMesh || plug == aRestMesh || plug == aFollowScalp || plug == aScalpTopology || plug == aScaleSource || plug == aScaleReference || plug == aScaleTransformReference || plug == aColliderMeshes ||
@@ -2246,7 +2259,7 @@ MStatus GroomShape::setDependentsDirty(const MPlug& plug, MPlugArray& affected) 
         plug == aGuideCacheObject || plug == aSimCaches || plug == aGuideCurves || plug == aDriverCurves || plug == aDriverTwist || plug == aDriverBind || plug == aTime || plug == aGraph || plug == aGuideData ||
         plug == aPartData || plug == aFlowData || plug == aCorrectiveData || plug == aCorrectiveWeight || plug == aViewNode ||
         plug == aSculptData || plug == aSculptNode ||
-        plug == aSculptDensity || plug == aPreviewDensity || plug == aPreviewPointBudget || plug == aRenderView || plug == aCardDensity ||
+        plug == aSculptDensity || plug == aSculptSegments || plug == aPreviewDensity || plug == aPreviewPointBudget || plug == aRenderView || plug == aCardDensity ||
         plug == aBrushTick || plug == aScalpMaps;
     // Control attributes (dynamic, added per Control node): the groom re-evaluates.
     const bool control = !display && !input && isControlAttribute(plug.attribute());
@@ -2831,6 +2844,12 @@ std::shared_ptr<const CardMesh> GroomShape::evaluatedCards() {
     return f ? f->view.cards : nullptr;
 }
 
+std::shared_ptr<const CardCoverage> GroomShape::cardCoverage(bool measure) {
+    const FramePtr f = frame();
+    if (!f || !f->view.cards || f->view.cards->cards.empty()) return cardCoverage_.last();
+    return cardCoverage_.update(f->view.cards, f->view.cardStrands.get(), measure);
+}
+
 FlowPtr GroomShape::evaluatedFlow() {
     const FramePtr f = frame();
     return f ? f->view.flow : nullptr;
@@ -2839,6 +2858,11 @@ FlowPtr GroomShape::evaluatedFlow() {
 PartsPtr GroomShape::evaluatedParts() {
     const FramePtr f = frame();
     return f ? f->view.parts : nullptr;
+}
+
+PartsPtr GroomShape::evaluatedFoundParts() {
+    const FramePtr f = frame();
+    return f ? f->view.foundParts : nullptr;
 }
 
 MeshPtr GroomShape::evaluatedScalp() {

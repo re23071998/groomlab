@@ -636,10 +636,6 @@ std::vector<FileEdit> filesBefore(const std::string& path, const std::vector<int
     return out;
 }
 
-void filesAfter(ToolState& t, std::vector<FileEdit> edits) {
-    for (FileEdit& e : edits) fileAfter(t, std::move(e));
-}
-
 void applySide(ToolState& t, const SideEdit& side, bool after) {
     restoreFileStates(side.files, after);
     if (!side.files.empty()) dropPaints(t);
@@ -1032,8 +1028,6 @@ void requireScalp(Session& s) {
 }
 
 // ---- Guides ---------------------------------------------------------------------------------------
-
-std::string uniqueGroupName(const GuideHierarchy& h, const std::string& base) { return h.freeGroupName(base); }
 
 GroupId groupNamed(const GuideHierarchy& h, const json& args, const char* key) {
     const std::string name = needString(args, key);
@@ -1980,32 +1974,6 @@ MeshPtr mapScalp(Session& s) {
     return scalp;
 }
 
-// A texture paint written to `file` (made or rewritten) as part of the next commit's undo step.
-void writePaint(ToolState& t, const TexturePaint& paint, const std::string& file) {
-    std::vector<FileEdit> e = filesBefore(file, paint.udim() ? paint.udimLayout()->tiles : std::vector<int>{});
-    try {
-        std::error_code ec;
-        fs::create_directories(fs::u8path(file).parent_path(), ec);
-        paint.save(file);  // (a tile set: each tile, udimPathFor(file))
-    } catch (const std::exception& ex) {
-        fail("io", std::string("cannot write the map's image: ") + ex.what());
-    }
-    filesAfter(t, std::move(e));
-}
-
-// A texture map's paint as every host opens it (scalp_paint.h), to fill or convert.
-std::shared_ptr<TexturePaint> openPaint(Session& s, const ScalpMapEntry& entry, int resolution) {
-    const std::string full = resolveMapFile(s, entry.texture);
-    try {
-        requirePaintablePng(full);
-        return openTexturePaint(*mapScalp(s), full, entry.channels == kColorMap ? kColorMap : kGrayMap, resolution);
-    } catch (const RequestError&) {
-        throw;
-    } catch (const std::exception& e) {
-        fail("io", e.what());
-    }
-}
-
 int resolutionOf(const json& args) {
     return std::clamp(static_cast<int>(optNumber(args, "resolution", 1024.0)), BrushToolSettings::kMinPaintResolution,
                       BrushToolSettings::kMaxPaintResolution);
@@ -2653,6 +2621,7 @@ json display(ToolState& t, const json& args) {
     DisplayInputs in;
     in.scalp = session.scalp();
     in.parts = last.parts;
+    in.foundParts = last.foundParts;  // (those auto Part nodes found: drawn alike)
     in.flow = last.flow;
     in.clumpCenters = last.clumpCenters;  // a viewed Clump's centers: dots
     // A viewed Scatter's roots: dots in the clump centers' color (as Maya and the app), the hair
@@ -3377,6 +3346,7 @@ bool runToolCommandIn(Session& s, ToolState& t, const std::string& cmd, const js
             pick.clickPixels = static_cast<float>(optNumber(args, "clickPixels", 12.0));
             const MeshPtr scalp = s.groom->scalp();
             pick.symmetry = StrokeSymmetry::of(st.brush, scalp.get());
+            pick.frontFacingOnly = st.maskByScalp;  // (the brushes' Front facing only, issue 169)
             picked = pickGuidesInView(*h, t.view, scalp, pixels, pick);
         }
         pruneSelection(t);

@@ -83,6 +83,9 @@ public:
     // The maps panel's Whole Faces switch (it carries the setting): shown as the toggles row's chip
     // for Paint, its own row hidden.
     void setWholeFaces(QCheckBox* box);
+    // The map Paint paints is a guide map: the chip reads Whole guides, the same setting filling each
+    // guide the brush reaches (MapsPanel::wholeGuidesChanged; issue 157).
+    void setWholeGuides(bool guides);
     // The tool whose card shows (a catalog id: comb, place, freeze, paint, select...; "" none).
     void setTool(const std::string& id);
     const std::string& tool() const { return tool_; }
@@ -174,6 +177,7 @@ private:
     QWidget* curveChips_ = nullptr;
     QToolButton* pressure_ = nullptr;
     QToolButton* collide_ = nullptr;
+    QToolButton* frontFacing_ = nullptr;  // Front facing only (brushes and Select)
     QToolButton* stretch_ = nullptr;
     QToolButton* stretchPoints_ = nullptr;  // Stretch's points: added (Snake Hook) or kept
     QToolButton* straighten_ = nullptr;

@@ -459,6 +459,26 @@ void foldCompoundTimes(const GraphEdit::FlatCompounds& flat, std::map<std::strin
     }
     for (const auto& [compound, ms] : sums) times[compound] = ms;
 }
+// The notes Cards nodes left on the last card evaluation (`cards`: a triangle budget's, a thinned
+// bake's) joined to the view's, by node: the view's evaluation never builds cards, so they are not
+// there. Each part once (the view's own notes for the node are on the card evaluation too).
+void addCardNotes(const GraphDocument* cards, std::map<std::string, std::string>& notes) {
+    if (!cards) return;
+    const auto& cardNotes = cards->graph.lastNotes();
+    for (const auto& [name, id] : cards->nodesByName) {
+        const auto it = cardNotes.find(id);
+        if (it == cardNotes.end() || cards->graph.node(id).typeName() != "Cards") continue;
+        std::string& note = notes[name];
+        for (std::size_t start = 0; start <= it->second.size();) {
+            const std::size_t end = std::min(it->second.find("; ", start), it->second.size());
+            const std::string part = it->second.substr(start, end - start);
+            if (!part.empty() && note.find(part) == std::string::npos) note += (note.empty() ? "" : "; ") + part;
+            start = end + 2;
+        }
+        if (note.empty()) notes.erase(name);
+    }
+}
+
 void foldCompoundNotes(const GraphEdit::FlatCompounds& flat, std::map<std::string, std::string>& notes) {
     std::map<std::string, std::string> joined;
     for (const auto& [compound, output] : flat.output) {
@@ -1758,15 +1778,17 @@ std::shared_ptr<const std::vector<Vec3f>> GroomSession::clumpCenterDots(GraphDoc
     // The results as the nodes made them (a preview's hidden core strands in them: what the Clump
     // read and its kept state names, preview_core.h).
     (void)clumped;
-    const std::string from = op.params().getString("centersFrom");
-    if (from != "pick" && from != "upstreamClump") {  // the centers input (guides or strands), when one is linked
+    const ClumpChoices choices = clumpChoices(op.params());
+    bool spots = false;  // (centers that are points, version 4: places, as inputPoints' roots)
+    if (!choices.pick) {  // the centers input (guides or strands), when one is linked
         if (!doc.graph.inputSource(node, 1, &source, &output)) return dots;
         doc.graph.evaluateOutput(source, output, ctx);
         const Value value = doc.graph.cachedValue(source, output);
         centers = valueAs<GuidesPtr>(value);
         centerStrands = valueAs<StrandsPtr>(value);
+        spots = op.nodeVersion() >= 4 && clumpCentersAreSpots(value);
     } else {
-        // A Clump picking its own centers (pick, upstreamClump): the strands they are (their roots), else (centers on the
+        // A Clump picking its own centers (pick): the strands they are (their roots), else (centers on the
         // scalp, its axes moved to their spots: ClumpState::offsets) the centers' curves as it kept them.
         ClumpState state;
         const StrandsPtr made = valueAs<StrandsPtr>(doc.graph.cachedValue(node));
@@ -1783,8 +1805,9 @@ std::shared_ptr<const std::vector<Vec3f>> GroomSession::clumpCenterDots(GraphDoc
         }
         return dots;
     }
-    // What Clump follows: the centers of 2 points or more, or with centersFrom inputPoints any (their roots).
-    const std::size_t least = from == "inputPoints" ? 1 : 2;
+    // What Clump follows: the centers of 2 points or more, or, taking their roots alone (centersFrom
+    // inputPoints, centers that are points), any.
+    const std::size_t least = choices.axesFromCenters && !spots ? 2 : 1;
     if (centers) {
         for (const Guide& g : centers->guides()) {
             if (g.points.size() >= least) dots->push_back(at(g.root, g.points.front()));
@@ -1841,11 +1864,13 @@ const ViewResult& GroomSession::evaluate(const ViewRequest& request) {
     // document of their own (the view's cache stays for the release); so too a live param drag of
     // a groom bigger than the request's dragStrands (setCpuDrag: a drag the GPU preview does not take).
     if (hasPreview()) ctx.previewDensity *= request.sculptDensity;
+    // ... and fewer points along each (request.sculptSegments), on that document too.
+    if (hasPreview()) ctx.strokeSegments = strokeSegmentsFor(request);
     if (liveStroke_) strokeDensityUsed_ = true;
     if (cpuDrag_ && !hasPreview() && request.dragStrands > 0 && fullViewStrands_ > request.dragStrands) {
         ctx.previewDensity *= static_cast<float>(static_cast<double>(request.dragStrands) / static_cast<double>(fullViewStrands_));
     }
-    const bool sculpting = (hasPreview() || cpuDrag_) && ctx.previewDensity != request.density && doc_;
+    const bool sculpting = (hasPreview() || cpuDrag_) && (ctx.previewDensity != request.density || ctx.strokeSegments > 0) && doc_;
     if (sculpting && !sculptDoc_) {
         sculptDoc_ = std::make_unique<GraphDocument>(parsed_->clone());
         sculptDoc_->graph.setCacheIntermediates(cacheIntermediates_);
@@ -1864,6 +1889,7 @@ const ViewResult& GroomSession::evaluate(const ViewRequest& request) {
     ctx.buildCards = request.buildCards;
     lastViewContext_ = ctx;
     lastViewContext_.previewDensity = request.density;  // the view's (a stroke's density aside)
+    lastViewContext_.strokeSegments = 0;                // (and its segments)
     lastViewContext_.externals = nullptr;
     lastViewContext_.paths = nullptr;
 
@@ -1936,6 +1962,7 @@ const ViewResult& GroomSession::evaluate(const ViewRequest& request) {
             phase.next("session.graph");
             StrandsPtr strands = viewed->graph.evaluateStrands(shown, ctx);
             phase.next("session.after");
+            out.foundParts = viewed->graph.foundParts(shown);
             const StrandsPtr evaluated = strands;  // the node's result (before pinning or carrying)
             StrandsPtr pinned;  // it with its instances pinned to rest (the same points)
             out.movingGuides = movingGuidesOf(viewed->graph, shown, ctx);
@@ -2229,7 +2256,8 @@ const ViewResult& GroomSession::evaluate(const ViewRequest& request) {
                 }
             } catch (const std::exception&) {  // (what fails before a Braid: the evaluation says so itself)
             }
-            source = braidTubesSource(request.braidTubes, nullptr);
+            std::vector<GuidesPtr> lines;  // (Show Guides' nodes too: their guides drawn)
+            source = braidTubesSource(request.braidTubes, nullptr, nullptr, &lines);
         }
         tubesChanged = source != braidTubesShown_;
         braidTubesShown_ = source;
@@ -2479,6 +2507,7 @@ GroomSession::WarmedFor GroomSession::warmAsk(const ViewRequest& request, std::u
     ask.evaluation = evaluation;
     ask.strokeDoc = strokeDocGeneration_;
     ask.density = request.density * request.sculptDensity;
+    ask.segments = strokeSegmentsFor(request);
     ask.budget = request.pointBudget;
     ask.time = request.time;
     ask.node = flat_.result(request.viewNode);
@@ -2493,10 +2522,27 @@ bool GroomSession::warmedAlready(const ViewRequest& request) const {
            sculptDoc_->graph.evaluationCount() == warmedFor_.evaluations;
 }
 
+int GroomSession::strokeSegmentsFor(const ViewRequest& request) const {
+    const int cap = request.sculptSegments;
+    if (cap <= 0 || !doc_) return 0;
+    // Only when it lowers something: else the stroke evaluates as the view does (its own document
+    // only for sculptDensity), and the release has nothing to make again.
+    const Graph& graph = doc_->graph;
+    for (const NodeId id : graph.nodeIds()) {
+        const Operator& node = graph.node(id);
+        const std::string type = node.typeName();
+        if (type != op::kResample && type != op::kScatter) continue;
+        if (type == op::kResample && node.params().getString("mode") == "subdivide") continue;
+        if (node.params().getInt("segments") > cap) return cap;
+    }
+    return 0;
+}
+
 bool GroomSession::warmStroke(const ViewRequest& request) {
     const float density = request.density * request.sculptDensity;
+    const int segments = strokeSegmentsFor(request);
     // (Nothing evaluated yet: no inputs bound to warm it with.)
-    if (!doc_ || hasPreview() || density == request.density || view_.versions.evaluation == 0) return false;
+    if (!doc_ || hasPreview() || (density == request.density && segments == 0) || view_.versions.evaluation == 0) return false;
     if (warmedAlready(request)) return false;  // (nothing changed since it last warmed)
     if (!sculptDoc_) {
         sculptDoc_ = std::make_unique<GraphDocument>(parsed_->clone());
@@ -2509,6 +2555,7 @@ bool GroomSession::warmStroke(const ViewRequest& request) {
     fillExternals(externals);
     EvalContext ctx;
     ctx.previewDensity = density;
+    ctx.strokeSegments = segments;
     ctx.maxPoints = request.pointBudget;
     ctx.time = request.time;
     ctx.framesPerSecond = fps_;
@@ -2540,7 +2587,8 @@ bool GroomSession::warmStroke(const ViewRequest& request) {
 
 std::shared_ptr<DetachedEvaluation> GroomSession::detachWarm(const ViewRequest& request) {
     const float density = request.density * request.sculptDensity;
-    if (!doc_ || hasPreview() || density == request.density || view_.versions.evaluation == 0) return nullptr;
+    const int segments = strokeSegmentsFor(request);
+    if (!doc_ || hasPreview() || (density == request.density && segments == 0) || view_.versions.evaluation == 0) return nullptr;
     if (warmedAlready(request)) return nullptr;  // (nothing changed since it last warmed: no copy, no run)
     if (!sculptDoc_) {
         sculptDoc_ = std::make_unique<GraphDocument>(parsed_->clone());
@@ -2552,6 +2600,7 @@ std::shared_ptr<DetachedEvaluation> GroomSession::detachWarm(const ViewRequest& 
     job->paths_ = paths() ? paths_ : nullptr;
     EvalContext& ctx = job->ctx_;
     ctx.previewDensity = density;
+    ctx.strokeSegments = segments;
     ctx.maxPoints = request.pointBudget;
     ctx.time = request.time;
     ctx.framesPerSecond = fps_;
@@ -2600,7 +2649,8 @@ std::shared_ptr<DetachedEvaluation> GroomSession::detachStroke(const ViewRequest
         return nullptr;
     }
     const float density = request.density * request.sculptDensity;
-    if (density == request.density) return nullptr;  // the view's own document: nothing to lend
+    const int segments = strokeSegmentsFor(request);
+    if (density == request.density && segments == 0) return nullptr;  // the view's own document: nothing to lend
     // The inputs as evaluate(request) binds them now, the preview a copy of the tool's guides as
     // they are (they go on changing between dabs); the active hierarchy as the session had it
     // after, so nothing the session's caller reads meanwhile is the run's.
@@ -2622,6 +2672,7 @@ std::shared_ptr<DetachedEvaluation> GroomSession::detachStroke(const ViewRequest
     job->paths_ = paths() ? paths_ : nullptr;
     EvalContext& ctx = job->ctx_;
     ctx.previewDensity = density;
+    ctx.strokeSegments = segments;
     ctx.maxPoints = request.pointBudget;
     ctx.time = request.time;
     ctx.framesPerSecond = fps_;
@@ -2793,6 +2844,8 @@ std::string GroomSession::hairLookJson() const {
                           {"iridescent", look.iridescent},
                           {"iridescenceColor", {look.iridescenceColor[0], look.iridescenceColor[1], look.iridescenceColor[2]}},
                           {"iridescenceShift", look.iridescenceShift},
+                          {"underside", look.underside},
+                          {"undersideBand", kUndersideBand},
                           {"wet", look.wet},
                           {"lobes",
                            {{"specularTint", lobes.specularTint},
@@ -2895,7 +2948,8 @@ HairLook GroomSession::hairLook() const {
                 look.iridescenceColor = {c.x, c.y, c.z};
                 look.iridescenceShift = static_cast<float>(p.getDouble("iridescenceShift"));
             }
-            look.colorsByRgb = true;  // a pattern, a down color, iridescence: RGB
+            if (on(p, "underStrength")) look.underside = true;
+            look.colorsByRgb = true;  // a pattern, a down color, iridescence, an underside: RGB
         }
         if (op.typeName() == "Bands") look.colorsByRgb = true;
         if (op.typeName() == "Wet" || (op.typeName() == "Attribute" && p.getString("name") == kWetnessChannel)) look.wet = true;
@@ -3331,6 +3385,7 @@ GroomStats GroomSession::stats() const {
         // Each compound as the one node hosts show (its nodes inline): their times summed, how
         // the last of them ran, their notes, its output node's channels.
         foldCompoundTimes(flat_, out.times);
+        addCardNotes(cardDoc_.get(), out.notes);
         foldCompoundNotes(flat_, out.notes);
         for (const auto& [compound, output] : flat_.output) {
             const std::string prefix = compound + "/";
@@ -3405,6 +3460,7 @@ std::vector<std::pair<std::string, std::string>> GroomSession::nodeNotes() const
         auto it = notes.find(id);
         if (it != notes.end()) byName[name] = it->second;
     }
+    addCardNotes(cardDoc_.get(), byName);
     foldCompoundNotes(flat_, byName);
     out.assign(byName.begin(), byName.end());
     return out;
@@ -4046,7 +4102,7 @@ std::shared_ptr<const std::vector<float>> GroomSession::nodeStrandChannel(const 
 
 std::uint64_t GroomSession::braidTubesSource(const std::string& shown,
                                              std::vector<std::pair<const Operator*, std::vector<Value>>>* nodes,
-                                             std::vector<GuidesPtr>* guides) const {
+                                             std::vector<GuidesPtr>* guides, std::vector<GuidesPtr>* lines) const {
     const GraphDocument* doc = viewDoc();
     if (!doc || shown.empty()) return 0;
     const Graph& graph = doc->graph;
@@ -4077,7 +4133,14 @@ std::uint64_t GroomSession::braidTubesSource(const std::string& shown,
             if (!given) continue;
             bool tubed = false;
             for (const Guide& g : given->guides()) tubed = tubed || g.hasTube;
-            if (!tubed && !(given->levelTubes() && !given->levelTubes()->empty())) continue;
+            if (!tubed && !(given->levelTubes() && !given->levelTubes()->empty())) {
+                // No tubes (a To Guides node's): the guides themselves, drawn as guides.
+                if (!lines || given->empty()) continue;
+                key = hashCombine(hashString(hashCombine(key, 0x6D1DE5ull), name), identity(Value(given)));
+                ++count;
+                lines->push_back(given);
+                continue;
+            }
             key = hashCombine(hashString(key, name), identity(Value(given)));
             ++count;
             if (guides) guides->push_back(given);
@@ -4197,6 +4260,34 @@ std::shared_ptr<const BraidTubeMesh> GroomSession::braidTubeMesh(const std::stri
     braidTubesKey_ = key;
     braidTubes_ = mesh->empty() ? nullptr : std::shared_ptr<const BraidTubeMesh>(std::move(mesh));
     return braidTubes_;
+}
+
+std::vector<GuidesPtr> GroomSession::shownNodeGuides(const std::string& shown) const {
+    std::vector<GuidesPtr> lines;
+    std::uint64_t key = braidTubesSource(shown, nullptr, nullptr, &lines);
+    if (lines.empty()) {
+        shownNodeGuides_.clear();
+        shownNodeGuidesKey_ = 0;
+        return {};
+    }
+    key = hashCombine(key, 0x5B0E6u);
+    if (key == shownNodeGuidesKey_) return shownNodeGuides_;
+    // Carried with their roots as the strands are, while following the scalp (the graph ran at rest).
+    const bool carried = following_ && followRest_ && scalp_ && followRest_ != scalp_;
+    if (carried) {
+        for (GuidesPtr& given : lines) {
+            auto moved = std::make_shared<GuideSet>(*given);
+            for (Guide& g : moved->guides()) {
+                const RootMotion motion = rootMotion(*followRest_, *scalp_, g.root);
+                if (motion.still()) continue;
+                for (Vec3f& p : g.points) p = motion.point(p);
+            }
+            given = std::move(moved);
+        }
+    }
+    shownNodeGuidesKey_ = key;
+    shownNodeGuides_ = std::move(lines);
+    return shownNodeGuides_;
 }
 
 }  // namespace groomlab

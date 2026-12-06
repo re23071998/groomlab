@@ -19,7 +19,7 @@
 // distance field as tables, walked as the CPU walks it; over a scalp
 // deformed away from its rest pose, through the rest pose's field and each vertex's frame, the
 // strand's nearest vertex walked over the mesh's edges as RestPoseCollision walks it), Length, Clump (the CPU's center choice; centers made by a branch of their own the run
-// moves, centersFrom inputCurves through another Interpolate, made by that branch's own run first:
+// moves, centers taken as curves through another Interpolate, made by that branch's own run first:
 // LookCentersRun; centers made from strands the GPU moved are
 // resampled, shared (copyAmount) and given frames on the GPU; its per-clump variation, volumize and
 // flatness), Wet (its levels as Clump stages back to back, the largest first: each level's params,
@@ -29,10 +29,11 @@
 // wetness of 0 handed on as it came), Noise, Curl (curling each clump as one too: the clumps' middles made on the GPU from
 // their core strands; a coil by the strands' widths; not one that added points to its strands,
 // too few a turn: a run keeps the layout), Width, Part (the strands' sides of the parts
-// from the CPU: the groom's painted ones, or partsFrom auto, an auto Part's lines as its last
+// from the CPU: the groom's painted ones, with those an auto Part before it found as it read them
+// at its last evaluation (Graph::partsRead), or partsFrom auto, an auto Part's lines as its last
 // evaluation found them, operator_state.h autoPartState: found in the strands it takes, which a
 // drag or a dab upstream moves, they stay as they were until the release finds them again; its
-// splitAngle and minLength, which pick the lines, the CPU's), Gravity, Flyaway and Collide (out of the scalp and a collider through their
+// splitAngle, minPartLength and smoothness, which pick the lines, the CPU's), Gravity, Flyaway and Collide (out of the scalp and a collider through their
 // distance fields as tables, as Interpolate's clearance walk asks them), Wind (at the time its
 // last evaluation was made at: windTime), Blend (its looks a and b each a run of these from
 // where they part, a node both come from: no Width in either, their widths the same; its look
@@ -155,7 +156,7 @@ bool readLookParams(const GraphDocument& doc, const LookChain& chain, const Over
 // has no centers input: readLookParams refuses that one. Params that pick other strands or change
 // their counts, Scatter's, Resample's, Interpolate's binding, are the CPU's: Wet's wetness alone,
 // its clumpSize, levels, randomness and seed picking its levels' centers; Part's strength and width
-// alone, an auto Part's splitAngle and minLength picking its lines; BlendNeighbors' neighbors,
+// alone, an auto Part's splitAngle, minPartLength and smoothness picking its lines; BlendNeighbors' neighbors,
 // Tangle's fraction, radius and seed picking whom a strand reads.) A Sculpt node's strength: the
 // guides it hands on made on the CPU (sculptedGuides), the strands after them on the GPU.
 bool previewableParam(const std::string& type, const std::string& param);
@@ -250,7 +251,7 @@ private:
         std::shared_ptr<const ClumpInputs> made;   // the GPU makes them
         bool tried = false;
         bool weighed = false;  // `made` picked by centerWeight's values (not by the roots alone)
-        bool branch = false;   // `made` names the strands of its centers' branch (centersFrom inputCurves)
+        bool branch = false;   // `made` names the strands of its centers' branch (centers taken as curves)
         std::shared_ptr<const std::vector<StrandId>> ids;  // per center: its ID
         std::uint64_t seed = 0;                            // what `variation` was drawn for
         float packing = 0.0f;                              // and the packing it holds

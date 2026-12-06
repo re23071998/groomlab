@@ -116,10 +116,18 @@ bool readStageParams(StageKind kind, const StageParamReader& r, StageParams* s, 
             return true;
         case StageKind::Clump: {
             // Its strength and volumize mapped, and (fields 2-6, read at each strand) its flatness,
-            // repelRadius, strengthRandom and volumizeRandom; the rest numbers
+            // repelRadius, strengthRandom, volumizeRandom and tipContinuity; the rest numbers
             // and choices (clumpShape).
             if (!mappable("strength", &s->value[0]) || !mappable("volumize", &s->value[1])) return false;
             clumpShape(params, [&](const char* name) { return number(name); }, s);
+            // keepLength walking along the pull's shape (version 4: look.slang keepLengthAlongPull).
+            if (s->value[3] != 0.0f && (r.nodeVersion == 0 || r.nodeVersion >= 4)) s->value[3] = 2.0f;  // (0: the newest)
+            // Past a center's tip on along its bend and twist, tipContinuity's share of it (version 5,
+            // field 6 per strand: look.slang tipWalkStart; before, straight on).
+            s->value2[3] = 0.0f;
+            if ((r.nodeVersion == 0 || r.nodeVersion >= 5) && params.has("tipContinuity") && !mappable("tipContinuity", &s->value2[3])) {
+                return false;
+            }
             float repelRadius = 0.0f;
             if (!mappable("flatness", &s->value[2]) || !mappable("repelRadius", &repelRadius) || !mappable("strengthRandom", &s->value2[0]) ||
                 !mappable("volumizeRandom", &s->value2[1])) {
@@ -138,8 +146,9 @@ bool readStageParams(StageKind kind, const StageParamReader& r, StageParams* s, 
             s->flag[1] = params.getString("coherence") == "world" ? 1 : 0;
             s->flag[2] = params.getString("mode") == "kinky" ? 1 : 0;
             s->flag[3] = params.getBool("keepLength") ? 1 : 0;  // (look.slang keepLengthOf; saved version 2 nodes: off)
-            // Strand space by arc length, per scene unit (version 3: look.slang noisePerLength).
-            s->value[3] = r.nodeVersion == 1 || r.nodeVersion == 2 ? 0.0f : 1.0f;
+            // Strand space by arc length, per scene unit (version 3: look.slang noisePerLength), unless
+            // frequencyPer strand: each strand `frequency` waves, as nodes before version 3.
+            s->value[3] = r.nodeVersion == 1 || r.nodeVersion == 2 || noisePerStrand(params) ? 0.0f : 1.0f;
             s->ramp = r.ramp("profile");  // a plugged curve too
             s->tabled = true;
             return true;
@@ -462,6 +471,28 @@ bool readStageParams(StageKind kind, const StageParamReader& r, StageParams* s, 
                 s->more[0] = std::clamp(static_cast<float>(number("flatness")), 0.0f, 1.0f);
                 s->more[1] = std::clamp(static_cast<float>(number("leftHanded")), 0.0f, 1.0f);
             }
+            // Version 3 (look.slang curlMore): the lock (coherence clump), switchbacks and skips
+            // (helix and coil; their shares fields 7 and 8, mapped: these their multipliers). A node
+            // saved before does nothing with them until upgraded (ParamSpec::addedIn).
+            float switchbacks = 0.0f, skips = 0.0f;
+            if (!mappable("switchbacks", &switchbacks) || !mappable("skips", &skips)) return false;
+            if (r.nodeVersion == 0 || r.nodeVersion >= 3) {  // (0: the newest)
+                if (s->flag[2] != 0) {
+                    s->more[2] = std::clamp(static_cast<float>(number("lockAt")), 0.0f, 1.0f);
+                    s->more[3] = std::clamp(static_cast<float>(number("lockBlend")), 0.0f, 1.0f);
+                    s->more[4] = std::clamp(static_cast<float>(number("lockAtRandom")), 0.0f, 1.0f);
+                }
+                if (shape == "helix" || shape == "coil") {
+                    s->more[5] = std::clamp(static_cast<float>(number("switchbackAt")), 0.0f, 1.0f);
+                    s->more[6] = std::clamp(static_cast<float>(number("switchbackAtRandom")), 0.0f, 1.0f);
+                    s->more[7] = std::max(static_cast<float>(number("switchbackTurns")), 0.05f);
+                    s->more[8] = std::clamp(static_cast<float>(number("doubleSwitchbacks")), 0.0f, 1.0f);
+                    s->more[9] = std::max(static_cast<float>(number("skipOffset")), 0.0f);
+                    s->more[10] = std::max(static_cast<float>(number("skipTurns")), 0.1f);
+                    s->more[11] = std::max(switchbacks, 0.0f);
+                    s->more[12] = std::max(skips, 0.0f);
+                }
+            }
             s->ramp2 = r.ramp("frequencyProfile");
             s->flag2[0] = std::any_of(s->ramp2.keys.begin(), s->ramp2.keys.end(), [](const auto& k) { return k.second != 1.0f; }) ? 1 : 0;
             s->hasRamp2 = s->flag2[0] != 0;
@@ -614,6 +645,8 @@ bool ownMap(const ParamSet& params, const std::string& name) {
 }
 
 bool mappedParam(const ParamSet& params, const std::string& name) { return ownMap(params, name) || params.field(name); }
+
+bool noisePerStrand(const ParamSet& params) { return params.has("frequencyPer") && params.getString("frequencyPer") == "strand"; }
 
 std::vector<std::string> directionMapped(const ParamSet& params) {
     std::vector<std::string> names;

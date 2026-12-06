@@ -22,6 +22,7 @@
 #include "groomlab/asset_files.h"
 #include "groomlab/follicle_map.h"
 #include "groomlab/engine_cards.h"
+#include "groomlab/card_coverage.h"
 #include "groomlab/card_files.h"
 #include "groomlab/card_presets.h"
 #include "groomlab/cards.h"
@@ -272,13 +273,6 @@ std::string outFile(const std::string& directory, const std::string& file) {
     std::error_code ec;
     fs::create_directories(fs::u8path(directory), ec);
     return (fs::u8path(directory) / fs::u8path(file)).generic_u8string();
-}
-
-void writeJsonFile(const std::string& path, const json& value) {
-    std::ofstream f(fs::u8path(path), std::ios::binary | std::ios::trunc);
-    if (!f) fail("io", "cannot write '" + path + "'");
-    f << value.dump(2) << "\n";
-    if (!f) fail("io", "cannot write '" + path + "'");
 }
 
 std::string baseName(const std::string& path) { return fs::u8path(path).filename().u8string(); }
@@ -1534,11 +1528,34 @@ json bakeScalpCommand(Session& s, const json& args) {
 // atlas UVs, the strands' normals, the aoWorld UV set), with `cap` the hair cap (the scalp just
 // above itself, its UVs), and the groom's bake to texture the cards with: its preview (the color
 // darkened by the occlusion, the coverage in alpha; made from the maps for another host's bake
-// that has none) and whether the cards changed since (stale).
+// that has none) and whether the cards changed since (stale). With `coverage` (Coverage error,
+// card_coverage.h): the cards measured unless the last measure is theirs (`measure` false: never,
+// a live stroke's), the mesh's coverageError color set (each card its error's color, per corner)
+// when the measure is of these cards, and "coverage": cardCoverageJson with its "text" (null: none).
 json cardView(Session& s, const json& args) {
     const ViewResult& view = evaluateNow(s, true);
     if (!view.cards || view.cards->cards.empty()) fail("state", "the graph has no Cards node making cards: add one first");
     std::vector<MeshOut> meshes{cardsMesh(*view.cards, "cards")};
+    json coverage = nullptr;
+    if (optBool(args, "coverage", false)) {
+        const std::shared_ptr<const CardCoverage> measured =
+            s.cardCoverage.update(view.cards, view.cardStrands.get(), optBool(args, "measure", true));
+        if (measured) {
+            coverage = json::parse(cardCoverageJson(*view.cards, *measured));
+            coverage["text"] = cardCoverageText(*view.cards, *measured);
+            const std::vector<float> colors = cardCoverageVertexColors(*view.cards, *measured);
+            if (!colors.empty()) {
+                std::vector<float> corners;
+                corners.reserve(meshes.front().faceIndices.size() * 4);
+                for (const std::int32_t v : meshes.front().faceIndices) {
+                    const std::size_t at = static_cast<std::size_t>(v) * 4;
+                    corners.insert(corners.end(), colors.begin() + static_cast<std::ptrdiff_t>(at),
+                                   colors.begin() + static_cast<std::ptrdiff_t>(at + 4));
+                }
+                meshes.front().colors["coverageError"] = std::move(corners);
+            }
+        }
+    }
     if (optBool(args, "cap", false)) {
         const MeshPtr scalp = scalpOf(s, view);
         if (scalp && scalp->triangleCount() > 0) meshes.push_back(scalpCapMesh(*scalp, "scalpCap"));
@@ -1560,6 +1577,7 @@ json cardView(Session& s, const json& args) {
             {"stale", stats.cardsStale},
             {"cards", stats.cards},
             {"triangles", stats.cardTriangles},
+            {"coverage", coverage},
             {"meshes", putMeshes(s, meshes, groomSpaceOf(args))}};
 }
 

@@ -180,7 +180,7 @@ BrushPanel::BrushPanel(QWidget* parent) : QFrame(parent) {
     smooth_->setObjectName(QStringLiteral("smoothStrength"));
     {
         // The stroke's switches: one row of pills in a fixed order (a pill never moves between
-        // tools): Mirror first, Pressure, Keep off scalp, Stretch for Comb, Straighten for Smooth,
+        // tools): Mirror first, Pressure, Keep off scalp, Front facing only, Stretch for Comb, Straighten for Smooth,
         // Whole faces for Paint (setWholeFaces). Each pill its text's width, wrapping left to right
         // (the Simple layout's Chip). The row sits under the brush's numbers (setTool).
         FlowLayout* toggles = nullptr;
@@ -201,6 +201,9 @@ BrushPanel::BrushPanel(QWidget* parent) : QFrame(parent) {
         };
         pressure_ = toggle("pressure", tr("Pressure"), [this] { return session_->settings().pressure; }, switchSetter("pressure"));
         collide_ = toggle("collide", tr("Keep off scalp"), [this] { return session_->settings().brush.collide; }, switchSetter("collide"));
+        // Front facing only: brushes and Select skip what the scalp hides (off: through the head).
+        frontFacing_ = toggle("frontFacingOnly", settingLabel("frontFacingOnly"), [this] { return session_->settings().maskByScalp; },
+                              switchSetter("frontFacingOnly"));
         stretch_ = toggle("stretch", tr("Stretch"), [this] { return session_->settings().brush.stretch; }, switchSetter("stretch"));
         // Stretch's points: added and taken out as a guide grows and shrinks (Snake Hook), or kept.
         stretchPoints_ = toggle("stretchAddsPoints", settingLabel("stretchAddsPoints"),
@@ -209,9 +212,8 @@ BrushPanel::BrushPanel(QWidget* parent) : QFrame(parent) {
         connect(stretch_, &QToolButton::toggled, stretchPoints_, &QWidget::setEnabled);
         straighten_ = toggle("straighten", tr("Straighten"), [this] { return session_->settings().brush.straighten; },
                              switchSetter("straighten"));
-        wholeFaces_ = makePill(tr("Whole faces"), tr("The brush fills the scalp's faces under it all the way, no falloff: masks by face (a "
-                                                     "vertex or texture map; Shift+drag still smooths)"),
-                               this);
+        wholeFaces_ = makePill(QString(), QString(), this);
+        setWholeGuides(false);  // (Whole faces; Whole guides on a guide map)
         wholeFaces_->setObjectName(QStringLiteral("chip_paintWholeFaces"));
         wholeFaces_->hide();  // (Paint's, once the maps panel's switch is given: setWholeFaces)
         toggles->addWidget(wholeFaces_);
@@ -951,6 +953,14 @@ void BrushPanel::setWholeFaces(QCheckBox* box) {
     setTool(tool_);
 }
 
+void BrushPanel::setWholeGuides(bool guides) {
+    wholeFaces_->setText(guides ? tr("Whole guides") : tr("Whole faces"));
+    wholeFaces_->setToolTip(guides ? tr("The brush fills each guide it reaches all the way, root to tip, no falloff: masks by guide "
+                                         "(Shift+drag still smooths)")
+                                   : tr("The brush fills the scalp's faces under it all the way, no falloff: masks by face (Shift+drag "
+                                         "still smooths)"));
+}
+
 QWidget* BrushPanel::rowOf(QWidget* control) {
     QWidget* parent = control ? control->parentWidget() : nullptr;
     return parent && parent->property("role").toString() == QStringLiteral("propField") ? parent : control;
@@ -973,6 +983,7 @@ void BrushPanel::setTool(const std::string& id) {
     smooth_->setVisible(uses("smoothStrength"));
     pressure_->setVisible(uses("pressure"));
     collide_->setVisible(uses("collide"));
+    frontFacing_->setVisible(uses("frontFacingOnly"));
     falloffCurve_->setVisible(uses("falloffProfile"));
     strengthCurve_->setVisible(uses("strengthProfile"));
     curveChips_->setVisible(uses("falloffProfile") || uses("strengthProfile"));
@@ -1047,6 +1058,7 @@ void BrushPanel::setTool(const std::string& id) {
     applies_->setVisible(false);
     bool anyToggle = false;
     for (QAbstractButton* b : {static_cast<QAbstractButton*>(symmetry_), static_cast<QAbstractButton*>(pressure_), static_cast<QAbstractButton*>(collide_),
+                               static_cast<QAbstractButton*>(frontFacing_),
                                static_cast<QAbstractButton*>(stretch_), static_cast<QAbstractButton*>(stretchPoints_),
                                static_cast<QAbstractButton*>(straighten_), static_cast<QAbstractButton*>(wholeFaces_)}) {
         anyToggle = anyToggle || !b->isHidden();

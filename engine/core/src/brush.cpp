@@ -334,6 +334,19 @@ std::vector<Vec3f> relaxedSpan(const std::vector<Vec3f>& moved, std::size_t firs
     return out;
 }
 
+// Scales a weigher's result by a guide's mask weight.
+struct MaskedWeigher {
+    const Weigher& base;
+    float scale;
+    float operator()(const Vec3f& p) const { return base(p) * scale; }
+};
+
+// A guide's mask weight (its soft selection) in a weigher: what Whole Guides paints by, the falloff
+// left out (BrushSettings::wholeGuides).
+template <class Weigh>
+float maskScaleOf(const Weigh&) { return 1.0f; }
+inline float maskScaleOf(const MaskedWeigher& w) { return w.scale; }
+
 // `spacing`: the guide's mean segment length when the stroke began (BrushStrokeCache; 0 without
 // one), what Comb's Stretch keeps its segments at.
 template <class Weigh>
@@ -522,7 +535,8 @@ Edit brushGuide(const HierarchyGuide& g, const ScalpMesh* scalp, const BrushSett
         case BrushMode::Attribute: {
             const float strength = std::clamp(s.strength, 0.0f, 1.0f);
             if (s.pointwise) {
-                // A band along the guide: each point by the brush's weight there.
+                // A band along the guide: each point by the brush's weight there (Whole Guides:
+                // every point of a guide it reaches, by the strength alone).
                 // The layer itself is built in stamp(), which knows the hierarchy.
                 bool touched = false;
                 std::vector<float> weights(n, 0.0f);
@@ -530,10 +544,12 @@ Edit brushGuide(const HierarchyGuide& g, const ScalpMesh* scalp, const BrushSett
                     weights[i] = weigh(pts[i]) * strength;
                     touched = touched || weights[i] > 0.0f;
                 }
+                if (touched && s.wholeGuides) weights.assign(n, maskScaleOf(weigh) * strength);
                 if (touched) e.pointWeights = std::move(weights);
                 return e;
             }
-            const float w = guideWeight(pts, weigh) * strength;
+            const float reach = guideWeight(pts, weigh);
+            const float w = (s.wholeGuides && reach > 0.0f ? maskScaleOf(weigh) : reach) * strength;
             if (w <= 0.0f) return e;
             e.attributeWeight = w;
             auto it = g.attributes.find(s.attribute);
@@ -747,13 +763,6 @@ Edit smoothTowardNeighbors(const HierarchyGuide& g, const ScalpMesh* scalp, cons
     if (changed) e.points = std::move(pts);
     return e;
 }
-
-// Scales a weigher's result by a guide's mask weight.
-struct MaskedWeigher {
-    const Weigher& base;
-    float scale;
-    float operator()(const Vec3f& p) const { return base(p) * scale; }
-};
 
 // The guides a brush edits, each once, with their mask weight (freeze applied).
 std::vector<std::pair<GuideId, float>> collectTargets(const GuideHierarchy& h, const BrushSettings& s) {
@@ -2380,7 +2389,7 @@ GuideId placeGuide(GuideHierarchy& hierarchy, const ScalpMesh& scalp, const Plac
         for (Vec3f& p : pts) p += at.position;
         // The neighbors' shape at the group's own segments (else their point count).
         if (matched) pts = hierarchy.withGroupSegments(gid, std::move(pts));
-        if (!pts.empty()) pts = keepOffScalp(pts, scalp);
+        if (!pts.empty() && s.collide) pts = keepOffScalp(pts, scalp);
     }
     if (pts.empty()) {
         for (int i = 0; i <= segments; ++i) pts.push_back(at.position + at.normal * (s.length * i / segments));
@@ -2431,7 +2440,7 @@ GuideId drawGuide(GuideHierarchy& hierarchy, const ScalpMesh& scalp, const Place
     pts.front() = root.position;
     pts = resampleByArcLength(pts.data(), pts.size(),
                               static_cast<std::size_t>(newGuideSegments(hierarchy, gid, s.segments, arcLength(pts.data(), pts.size()))) + 1);
-    pts = keepOffScalp(pts, scalp);
+    if (s.collide) pts = keepOffScalp(pts, scalp);
     // The shape is drawn; painted layers and the tube come from the neighbors, as for Place.
     std::map<std::string, float> layers;
     if (s.matchNeighbors && hierarchy.groupDepth(gid) == 0) layers = neighborAttributes(hierarchy, neighborGroups(hierarchy, gid), root);

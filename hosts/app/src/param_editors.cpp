@@ -159,12 +159,17 @@ json RampEditor::flipped(const json& value) {
 }
 
 void RampEditor::setValue(const json& value) {
+    loaded_ = json();
     try {
         ramp_ = rampFromJson(value.dump());
+        if (!ramp_.keys.empty()) loaded_ = value;
     } catch (const std::exception&) {
         ramp_ = Ramp{};
     }
-    if (ramp_.keys.empty()) ramp_ = Ramp::constant(1.0f);
+    // Edited with its ends (a key at 0 and at 1, ramp.h withEnds()): the same curve, saved so once
+    // it is edited (until then value() is the value as it came).
+    ramp_ = ramp_.withEnds();
+    loadedRamp_ = ramp_;
     // (The value shown again after an edit of its own: the key picked keeps its handles shown.)
     if (selected_ >= static_cast<int>(ramp_.keys.size())) selected_ = -1;
     handleDrag_ = -1;
@@ -174,7 +179,10 @@ void RampEditor::setValue(const json& value) {
     update();
 }
 
-json RampEditor::value() const { return json::parse(rampToJson(ramp_)); }
+json RampEditor::value() const {
+    if (!loaded_.is_null() && ramp_ == loadedRamp_) return loaded_;  // (not edited: as it came)
+    return json::parse(rampToJson(ramp_));
+}
 
 void RampEditor::select(int key) {
     selected_ = key >= 0 && static_cast<std::size_t>(key) < ramp_.keys.size() ? key : -1;
@@ -233,10 +241,17 @@ std::pair<QPointF, QPointF> RampEditor::handlePoints(std::size_t key) const {
 
 int RampEditor::handleAt(const QPointF& p) const {
     if (ramp_.straight || selected_ < 0 || static_cast<std::size_t>(selected_) >= ramp_.keys.size()) return -1;
-    const auto [in, out] = handlePoints(static_cast<std::size_t>(selected_));
-    if (std::hypot(out.x() - p.x(), out.y() - p.y()) < 8.0) return 1;
-    if (std::hypot(in.x() - p.x(), in.y() - p.y()) < 8.0) return 0;
+    const auto k = static_cast<std::size_t>(selected_);
+    const auto [in, out] = handlePoints(k);
+    if (handleShown(k, 1) && std::hypot(out.x() - p.x(), out.y() - p.y()) < 8.0) return 1;
+    if (handleShown(k, 0) && std::hypot(in.x() - p.x(), in.y() - p.y()) < 8.0) return 0;
     return -1;
+}
+
+bool RampEditor::handleShown(std::size_t key, int side) const {
+    // An end's one handle: the one into the curve (out of the first key, into the last).
+    if (!ramp_.isEnd(key)) return true;
+    return side == (key == 0 ? 1 : 0);
 }
 
 std::pair<float, float> RampEditor::slopeToward(std::size_t key, int side, const QPointF& p) const {
@@ -346,6 +361,7 @@ void RampEditor::paintEvent(QPaintEvent* /*event*/) {
         const auto [in, out] = handlePoints(k);
         const bool set = ramp_.handle(k).set;
         for (int side = 0; side < 2; ++side) {
+            if (!handleShown(k, side)) continue;
             const QPointF end = side == 0 ? in : out;
             painter.setPen(QPen(theme::textMuted(), 1.0));
             painter.drawLine(at, end);
@@ -394,30 +410,16 @@ void RampEditor::mousePressEvent(QMouseEvent* event) {
     update();
 }
 
-namespace {
-
-// Key k of `ramp` and its handles out of it (a key removed: the rest keep theirs).
-void eraseKey(Ramp& ramp, std::size_t k) {
-    std::vector<RampHandle> handles;
-    for (std::size_t i = 0; i < ramp.keys.size(); ++i) {
-        if (i != k) handles.push_back(ramp.handle(i));
-    }
-    ramp.keys.erase(ramp.keys.begin() + static_cast<std::ptrdiff_t>(k));
-    ramp.handles = std::move(handles);
-    if (!ramp.hasHandles()) ramp.handles.clear();
-}
-
-}  // namespace
-
 void RampEditor::mouseMoveEvent(QMouseEvent* event) {
     if (handleDrag_ >= 0 && selected_ >= 0) {
         const auto k = static_cast<std::size_t>(selected_);
         const auto [slope, length] = slopeToward(k, handleDrag_, event->position());
         const RampHandle had = ramp_.handle(k);
         RampHandle h{true, ramp_.tangentIn(k), ramp_.tangentOut(k), ramp_.lengthIn(k), ramp_.lengthOut(k)};
-        // Alt (or a corner already): that side's slope alone; else both sides one slope. The
-        // handle's length is its own side's alone.
-        if ((event->modifiers() & Qt::AltModifier) || (had.set && had.in != had.out)) {
+        // Alt (or a corner already): that side's slope alone; else both sides one slope (an end's
+        // one handle: both, the side past the curve doing nothing). The handle's length is its own
+        // side's alone.
+        if (!ramp_.isEnd(k) && ((event->modifiers() & Qt::AltModifier) || (had.set && had.in != had.out))) {
             (handleDrag_ == 0 ? h.in : h.out) = slope;
         } else {
             h.in = h.out = slope;
@@ -430,8 +432,9 @@ void RampEditor::mouseMoveEvent(QMouseEvent* event) {
     }
     if (!dragging_ || selected_ < 0) return;
     auto [t, v] = fromScreen(event->position());
-    // A key keeps its order: between its neighbors (the first and last keys may still slide).
+    // A key keeps its order: between its neighbors; an end stays at 0 or 1 (up and down only).
     const auto i = static_cast<std::size_t>(selected_);
+    if (ramp_.isEnd(i)) t = ramp_.keys[i].first;
     if (i > 0) t = std::max(t, ramp_.keys[i - 1].first);
     if (i + 1 < ramp_.keys.size()) t = std::min(t, ramp_.keys[i + 1].first);
     ramp_.keys[i] = {t, v};
@@ -465,8 +468,7 @@ void RampEditor::mouseDoubleClickEvent(QMouseEvent* event) {
     if (!plotRect().contains(event->position())) return;
     const int hit = keyAt(event->position());
     if (hit >= 0) {
-        if (ramp_.keys.size() > 1) {
-            eraseKey(ramp_, static_cast<std::size_t>(hit));
+        if (ramp_.removeKey(static_cast<std::size_t>(hit))) {  // (an end stays)
             selected_ = -1;
             fitRange();
             update();
@@ -475,17 +477,14 @@ void RampEditor::mouseDoubleClickEvent(QMouseEvent* event) {
         return;
     }
     const auto [t, v] = fromScreen(event->position());
-    ramp_.keys.emplace_back(t, v);
-    if (ramp_.hasHandles()) ramp_.handles.resize(ramp_.keys.size());
-    ramp_.sort();
-    selected_ = static_cast<int>(std::find(ramp_.keys.begin(), ramp_.keys.end(), std::make_pair(t, v)) - ramp_.keys.begin());
+    selected_ = static_cast<int>(ramp_.addKey(t, v));  // (between the ends)
     update();
     emit edited(false);
 }
 
 void RampEditor::keyPressEvent(QKeyEvent* event) {
-    if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) && selected_ >= 0 && ramp_.keys.size() > 1) {
-        eraseKey(ramp_, static_cast<std::size_t>(selected_));
+    if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) && selected_ >= 0 &&
+        ramp_.removeKey(static_cast<std::size_t>(selected_))) {  // (an end stays)
         selected_ = -1;
         fitRange();
         update();
@@ -513,13 +512,14 @@ void RampEditor::contextMenuEvent(QContextMenuEvent* event) {
     automatic->setEnabled(ramp_.handle(k).set);
     menu.addSeparator();
     QAction* remove = menu.addAction(tr("Remove Key"), this, [this, k] {
-        eraseKey(ramp_, k);
+        if (!ramp_.removeKey(k)) return;
         selected_ = -1;
         fitRange();
         update();
         emit edited(false);
     });
-    remove->setEnabled(ramp_.keys.size() > 1);
+    remove->setEnabled(!ramp_.isEnd(k));
+    if (ramp_.isEnd(k)) remove->setToolTip(tr("The curve's ends stay (at 0 and 1: drag them up and down)"));
     menu.exec(event->globalPos());
 }
 
@@ -616,6 +616,7 @@ MapSourceEditor::MapSourceEditor(QWidget* constant, QWidget* parent) : QWidget(p
     constant_->setParent(pages_);
     pages_->addWidget(constant_);
     painted_ = new QComboBox(pages_);
+    painted_->setPlaceholderText(tr("pick a painted map"));  // none picked yet: applies as no map (#165)
     pages_->addWidget(painted_);
     texture_ = new QLineEdit(pages_);
     texture_->setPlaceholderText(tr("image file"));
@@ -689,10 +690,17 @@ MapSourceEditor::MapSourceEditor(QWidget* constant, QWidget* parent) : QWidget(p
             return;
         }
         // A map source: the map kept from before comes back when it is of this source, else the
-        // first choice of the source (a blank file or expression waits for the user).
+        // first choice of the source (a painted map, file or expression waits for the user: a
+        // painted map not picked yet applies as none, the param its plain value, issue #165).
         if (sourceOfMap(lastMap_) != chosen) {
             updating_ = true;
-            if (chosen == Source::Painted && painted_->count() > 0) painted_->setCurrentIndex(0);
+            if (chosen == Source::Painted) painted_->setCurrentIndex(-1);
+            // Its white the param's value until now (as Maya's: a map at 1, or none picked yet,
+            // gives what the param was), its black 0.
+            if (lastConstant_.is_number() && !lastMap_.is_object()) {
+                min_->setValue(0.0);
+                max_->setValue(lastConstant_.get<double>());
+            }
             if (chosen == Source::ColorSet && colorSet_->count() > 0) colorSet_->setCurrentIndex(0);
             if (chosen == Source::Texture) texture_->clear();
             if (chosen == Source::Expression) expression_->clear();
@@ -737,7 +745,7 @@ void MapSourceEditor::setChoices(const Choices& choices) {
     }
     colorSet_->clear();
     for (const std::string& s : choices_.colorSets) colorSet_->addItem(QString::fromStdString(s));
-    if (!painted.isEmpty()) painted_->setCurrentIndex(std::max(0, painted_->findData(painted)));
+    painted_->setCurrentIndex(painted.isEmpty() ? -1 : std::max(0, painted_->findData(painted)));
     if (!colorSet.isEmpty()) colorSet_->setCurrentIndex(std::max(0, colorSet_->findText(colorSet)));
     updating_ = false;
 }
@@ -784,8 +792,8 @@ void MapSourceEditor::setValue(const json& value, bool exposed, const std::strin
                     }
                 }
             }
-            int index = painted_->findData(QString::fromStdString(name));
-            if (index < 0) {
+            int index = name.empty() ? -1 : painted_->findData(QString::fromStdString(name));
+            if (index < 0 && !name.empty()) {
                 // A map the groom no longer has: listed as it is named, so nothing is lost.
                 painted_->addItem(QString::fromStdString(name) + tr("  (missing)"), QString::fromStdString(name));
                 index = painted_->count() - 1;
@@ -843,7 +851,10 @@ json MapSourceEditor::mapJson() const {
     switch (source_) {
         case Source::Painted: {
             const std::string name = painted_->currentData().toString().toStdString();
-            if (name.empty()) return nullptr;
+            if (name.empty()) {  // none picked yet: applies as no map (the core's)
+                out["guide"] = "";
+                break;
+            }
             std::string key = "colorSet", stored = name;
             for (const Choices::Map& m : choices_.maps) {
                 if (m.name != name) continue;

@@ -342,6 +342,32 @@ class GraphEditorTest(unittest.TestCase):
         self.assertEqual([len(k) for k in read], [2, 4, 2])
         self.assertAlmostEqual(read[1][2], 2.0, 4)
         self.assertAlmostEqual(read[1][3], -0.4, 4)
+        # The curve's ends (the core's Ramp::withEnds, as Maya and the app): a point at 0 and at 1,
+        # added where the value has none (the value as it came until edited), an end dragged
+        # sideways goes back (its height kept), a removed end comes back; one key: two ends, saved
+        # as two once edited.
+        gt.write_ramp(noise, "profile", [[0.0, 1.0], [0.2, 0.0]])
+        curve = gt.ramp_node(noise, "profile")
+        points = curve.mapping.curves[0].points
+        self.assertEqual([tuple(round(c, 4) for c in p.location) for p in points], [(0.0, 1.0), (0.2, 0.0), (1.0, 0.0)])
+        self.assertEqual(gt.ramp_value(curve), [[0.0, 1.0], [0.2, 0.0]])
+        points[0].location = (0.1, 0.7)
+        curve.mapping.update()
+        read = gt.ramp_value(curve)
+        self.assertEqual((read[0][0], round(read[0][1], 4), read[-1][0]), (0.0, 0.7, 1.0))
+        curve["gl_written"] = json.dumps(gt._curve_points(curve))
+        points.remove(points[2])
+        curve.mapping.update()
+        read = gt.ramp_value(curve)
+        self.assertEqual(len(read), 3)
+        self.assertEqual((read[-1][0], read[-1][1]), (1.0, 0.0))
+        gt.write_ramp(noise, "profile", [[0.0, 0.5]])
+        curve = gt.ramp_node(noise, "profile")
+        self.assertEqual(len(curve.mapping.curves[0].points), 2)
+        self.assertEqual(gt.ramp_value(curve), [[0.0, 0.5]])
+        curve.mapping.curves[0].points[1].location = (1.0, 0.25)
+        curve.mapping.update()
+        self.assertEqual([[k[0], round(k[1], 4)] for k in gt.ramp_value(curve)], [[0.0, 0.5], [1.0, 0.25]])
         groom.flush()
         self.assertEqual(groom.runtime(head).errors, [])
 
@@ -387,8 +413,8 @@ class GraphEditorTest(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 0)
 
-        # Attribute params: Clump's clumpChannel writes, its regionChannel reads (a menu of the
-        # attributes reaching the node; region by default may well be missing: no node note).
+        # Attribute params: Clump's clumpChannel writes, its within reads (a menu of the attributes
+        # reaching the node; none by default: no node note).
         def channels():
             ge.node_channels(head)
             ge._run_deferred()  # the helper's graph_channels, fetched outside drawing
@@ -402,7 +428,7 @@ class GraphEditorTest(unittest.TestCase):
         self.assertIn(("label", "Writes"), log)
         self.assertIn(("label", "Reads"), log)
         self.assertIn(("operator", "groomlab.graph_pick_attribute"), log)
-        self.assertIn(("label", "no node upstream writes region: none applies"), log)
+        self.assertIn(("prop", "p_within"), log)
         self.assertNotIn("clump", ge.attribute_notes(head))
         # HairColor reading a name nothing writes: a note on the node; back to clumpId, none.
         color = node_of(tree, "color")
@@ -1261,6 +1287,42 @@ class GraphEditorTest(unittest.TestCase):
         items = [("Width", "Shape", "x", {}), ("Noise", "Shape", "y", {}), ("Frizz Noise", "Shape", "z", {})]
         self.assertEqual([i[0] for i in canvas._matches(items, "noi")], ["Noise", "Frizz Noise"])
         self.assertEqual([i[0] for i in canvas._matches(items, "shape wid")], ["Width"])
+
+    def test_8ea_canvas_node_buttons_add_their_node(self):
+        """Issue 162: the top bar's node buttons (node_catalog.h quickNodeTypes, each spec's
+        "quick"), before Blender Nodes, each with its glyph; a click adds its node after the selected
+        one, wired into its chain, as GroomLab's Add Node does."""
+        import os
+        import types
+        canvas = importlib.import_module(bu.MODULE + ".graph_canvas")
+        uikit = importlib.import_module(bu.MODULE + ".uikit")
+        tree = gt.rebuild(self.head)
+        quick = canvas.quick_types()
+        self.assertEqual(quick[:3], ["Scatter", "Interpolate", "Clump"])
+        self.assertIn("Curl", quick)
+        region = types.SimpleNamespace(width=2000, height=1200)
+        bar, button = canvas._top_bar_rects(region, 1.0)
+        rects = canvas.quick_rects(region, 1.0)
+        self.assertEqual([t for t, _r in rects], quick)
+        for op_type, r in rects:
+            self.assertTrue(uikit.contains(bar, r[0] + r[2] / 2, r[1] + r[3] / 2), op_type)
+            self.assertLess(r[0] + r[2], button[0], op_type)
+            self.assertTrue(os.path.isfile(os.path.join(uikit.ICON_DIR, "ui_node_%s.png" % op_type)), op_type)
+        width = next(n for n in tree.nodes if gt.ours(n) and n.gl_type == "Width")
+        after = width.gl_name
+        canvas._select_only(tree, [width])
+        tree.nodes.active = width
+        before = {n["name"] for n in helper_graph(self.head)["nodes"]}
+        made = canvas.add_quick(bpy.context, tree, region, "Curl")
+        data = helper_graph(self.head)
+        self.assertEqual({n["name"] for n in data["nodes"]} - before, {made})
+        self.assertEqual(next(n["type"] for n in data["nodes"] if n["name"] == made), "Curl")
+        self.assertIn((after, made), {(c["from"], c["to"]) for c in data["connections"]})
+        node = node_of(gt.tree_of(self.head), made)
+        self.assertIsNotNone(node, "the tree follows")
+        self.assertTrue(node.select)
+        graph.remove_node(self.head, made)
+        gt.flush()
 
     def test_8f_canvas_pins_backdrops_and_compounds(self):
         """The canvas' double-click (graph_canvas.double_click): on a wire a pin, the wire through it

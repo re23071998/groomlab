@@ -1283,7 +1283,7 @@ scrubs relative to the press (the field's width is the range; Shift a tenth as f
 of ten; the drag stays in the range); a click opens the inline edit with the number selected
 (Enter, Tab or clicking away sets, Escape restores; it takes arithmetic, `parseNumberExpression`:
 `0.5*2`, `1/3`, `,` as the decimal point); focused, Enter or F2 types and the arrows nudge a step
-(Shift ten), and the wheel steps only a focused field (it never steals a panel's scrolling). A
+(Shift ten), and the wheel steps only a focused field (it never steals a panel's scrolling); Alt + middle drag over a panel scrolls it, the content following the pointer (Maya: `widgets.drag_scroll`, issue #160). A
 number typed past the range widens it within the limits (a Maya soft range: the node panel's
 ranges fit each param's default). A driven param's field takes `ui.driven` (`setStateColor`). `overlay.h`'s
 `OverlayHost` is the central widget: the
@@ -2432,11 +2432,11 @@ roots, children following their bent parents, the strands are bound again on the
 Interpolate binds them, `interpolateRebind`, and only the binding's chunks that changed go up,
 where they were when they fit, else into the room the buffer keeps after them),
 the guides' shapes as Interpolate makes them (`interpolateGuideRows`), Clump's center choice and
-resampled centers, and the strands its curves are (the centers it chose, or with `centersFrom`
-`inputPoints` each clump's axis strand, `ClumpState::axes`; an input mode with nothing linked
-is the CPU's): centers made from strands the run moves are
+resampled centers, and the strands its curves are (the centers it chose, or with centers that
+are points, `clumpCentersAreSpots`, each clump's axis strand, `ClumpState::axes`; `clumpBy` `centers`
+with nothing linked, `within`, and picking that takes its axes from linked curves are the CPU's): centers made from strands the run moves are
 resampled (and given lock frames) on the GPU, as is `pastTip` `extend` (`ClumpCS`, flag 1).
-With `centersFrom` `inputCurves` the centers may come from a branch of their own that a stroke
+With `clumpBy` `centers` and curves linked the centers may come from a branch of their own that a stroke
 moves too (a creature's medium and big clumps: a sparse Scatter's strands through another
 Interpolate of the same guides, then a Noise): that branch is a chain of its own
 (`findLookChainTo` the node feeding the centers, from its first node the run changes; its base,
@@ -3044,7 +3044,7 @@ its region, and `interpolateRebind` answers false (the CPU evaluates) when a str
 region. Clump keeps each strand's center with the query it was searched from (the root on the
 rest scalp, else the first point), the centers' roots and the parts' sides: a full run with the
 same (a strength or profile tweak) takes the assignment instead of searching again. With
-`centersFrom` `inputPoints` the strands are assigned first and each center's axis is the strand it
+centers that are points the strands are assigned first and each center's axis is the strand it
 gathers nearest its root; a dab keeps those axes (no root moves) and clumps again the strands that
 moved and the members of an axis that moved, and a strand changing its center runs it in full; Cull
 keeps the strands it kept with the result it cut. Clump, Noise and Curl (not by clump) take their
@@ -3544,12 +3544,14 @@ clamped there), `softMin`/`softMax` (the slider's range; the limits when unset),
 `advanced` (a tuning knob: seeds, iterations; never a param naming an attribute, a channel written
 or read, which stays in sight so users can see how clumpId and the like are made) and `showWhen` (`ParamCondition`: shown
 while another param holds one of some values, Bend's `direction` only `along` `tangent` or `direction`,
-and while that param shows itself: Clump's `count` shows with `clumpBy` `count`, and `clumpBy` only
-with `centersFrom` `pick`). Never by whether an input is linked: a param stays where the user
-finds it, and where an input changes what a node does a dropdown says so (Clump's `centersFrom`;
-`GraphEdit::connectByHand`, every editor's link drawn by hand, sets it to `inputPoints` when
-centers are linked into a Clump that picks; plain `connect`, pastes and scripts never change a
-param). A param that is unused while an input is linked (FieldCombine's `b`, Simulate's
+and while that param shows itself: Clump's `count` shows with `clumpBy` `count`, and a saved Clump's
+`clumpBy` only with `centersFrom` `pick`; `retiredIn` hides a param from a version on, `addedIn`
+before it). Never by whether an input is linked: a param stays where the user finds it, and where
+an input changes what a node does a dropdown says so (Clump's `clumpBy` `centers`;
+`GraphEdit::connectByHand`, every editor's link drawn by hand, sets it when guides or curves are
+linked into a Clump's centers (and `length` 0 on a Scatter linked straight in), and a Clump's own
+output linked there keeps the picking and sets `within` to that Clump's channel; plain `connect`,
+pastes and scripts never change a param). A param that is unused while an input is linked (FieldCombine's `b`, Simulate's
 `waterLevel`) shows always and says so in its description. Specs are
 written with chainable helpers: `ParamSpec{"strength", 0.7, "..."}.range(-1, 1).in("Base")`,
 `.soft(lo, hi)`, `.adv()`, `.when("mode", {"scales"})`, or by a number, `.whenAbove("limitDistance",
@@ -3603,7 +3605,11 @@ centers relax apart over the scalp, so a re-made scalp moves their far strands a
 the param, so every host's panel leaves it out until Upgrade (`param_conditions.h`
 `paramInVersion`; the attribute listing's `shown`), as Braid's `separate` and `inflate` are on a
 version 1 node. The node
-version joins the cache key. `NodeVersions.OldNodesKeepTheirBehaviourUntilUpgraded`
+version joins the cache key. Upgrade moves a param still at its former default to the new one
+(`formerDefault`), except where a node's own upgrade keeps its look: a Noise from before version 3
+keeps its octaves and keepLength, and its strand space frequency (waves per strand) by
+`frequencyPer` `strand` (`upgradeNoiseParams`; `Noise.UpgradeKeepsAnOldNodesLook`, issue 164).
+`NodeVersions.OldNodesKeepTheirBehaviourUntilUpgraded`
 shows the mechanism with a test operator at version 2. The groom file has a format version of its
 own (`schema.h`): a newer file than the build reads is refused with "update GroomLab".
 
@@ -3804,7 +3810,7 @@ look here; if a second host needs logic that one host has, move it to the core f
 | What | Where | How the hosts reach it |
 | --- | --- | --- |
 | A Braid node's sections as geometry: per path and section a tube over the woven stretch (center line, the cross-section's half axes ring by ring, one quad mesh with each quad's tube: its section and braid id), read off the stations the hair is braided with; and one cycle of a weave in the braid's cross-section: each section's center, ellipse and outline, with their overlap, gaps, areas and reach. Braid version 2 presses the sections against each other (`separate`, `inflate`; `pressSections` in `braid_op.cpp`: each section's outline in the cross-section, a scale along 48 rays of its cut ellipse at 64 samples a weave step, is its cell among the sections' centers cut out of its grown ellipse, its corners rounded to a radius (`openOutline`: the outline opened with a disc) and its change along the braid held to a rate, worked out directly and kept for the process by weave, `inflate` and `tightness`; the hair, the tubes' rings, ties, the lift onto the scalp and both evaluation routes read it through `Braider::sectionAt` and `braidedFrom`); version 1 nodes keep plain ellipses (`nodeVersion() < 2`) | `braid_tubes.h` (`braidTubes`, `braidSections`, `braidTubesAround`; `operators/braid_op.cpp`) | `groomlab_core`: `Graph.braid_tubes(id, ctx, around)`, `braid_sections(..., version=)` |
-| Show Tubes: a Braid node's header button in every host's Graph Editor draws its section tubes in the viewport; on a node giving guides (a Guides node, a Curl or Noise on them, a Sculpt: `GraphEdit::braidTubesOffered`, not a Clump) it draws the tubes those guides carry as the node shaped them (`guideTubes`: a ring every 12 degrees of turning, each tube its guide's color, `guideTubeColor`). The nodes shown are a display setting (`DisplaySettings::braidTubes`: names, one a line; the app saves it in the groom file's `"braidTubes"`, Maya on the shape's `braidTubes`, Blender on the groom's `braid_tubes`); the rules (offered on Braid nodes, the toggle, lit, a rename follows, a delete drops) are `GraphEdit::braidTubesOffered` / `braidTubesShown` / `braidTubesToggled` / `braidTubesKept` and `renamedBraidTubes`. The mesh is the session's (`GroomSession::braidTubeMesh`: from the last view's cached results, nothing evaluated, no hair braided; kept by a key of the nodes' params, their versions, their inputs' results and the scalp; within a point budget, `BraidTubeDetail`; 12 points a ring, 24 for a version 2 node's pressed outlines, which are drawn on the outline, not round it: `braidTubesAround`, `BraidTubes::pressed`; carried to the scalp while following it), handed to the builder by `fillBraidTubes` and drawn as the item `braidTubes` (a lit surface in the sections' colors, `scaleSurface`): the app's `Kind::SurfaceColored` in the line path (the lookdev path steps aside), Maya's scale surface shading, Blender's display handler | `braid_tubes.h`, `graph_edit.h`, `groom_session.h`, `display.h` (`src/braid_tubes.cpp`) | `groomlab_core`: `GraphEdit.braid_tubes_*`, `braid_tube_names`, `renamed_braid_tubes`, `GroomSession.braid_tube_mesh(shown)`, `DisplaySettings.braid_tubes`, `DisplayBuilder.update(..., session=)` |
+| Show Tubes: a Braid node's header button in every host's Graph Editor draws its section tubes in the viewport; on a node giving guides (a Guides node, a Curl or Noise on them, a Sculpt: `GraphEdit::braidTubesOffered`, not a Clump) it draws the tubes those guides carry as the node shaped them (`guideTubes`: a ring every 12 degrees of turning, each tube its guide's color, `guideTubeColor`). Show Guides: guides that carry no tubes (a To Guides node's, a Curl or Sculpt on one) draw as guides instead, lines with the guides' points in the set's display color (the To Guides node's `color`): `GroomSession::shownNodeGuides`, handed on by `fillBraidTubes` as `DisplayInputs::shownGuides` and drawn into the item `guides` whether the groom's guides show or not; the button is an eye on such a node (`GraphEdit::braidTubesAsGuides`, every host's). The nodes shown are a display setting (`DisplaySettings::braidTubes`: names, one a line; the app saves it in the groom file's `"braidTubes"`, Maya on the shape's `braidTubes`, Blender on the groom's `braid_tubes`); the rules (offered on Braid nodes, the toggle, lit, a rename follows, a delete drops) are `GraphEdit::braidTubesOffered` / `braidTubesShown` / `braidTubesToggled` / `braidTubesKept` and `renamedBraidTubes`. The mesh is the session's (`GroomSession::braidTubeMesh`: from the last view's cached results, nothing evaluated, no hair braided; kept by a key of the nodes' params, their versions, their inputs' results and the scalp; within a point budget, `BraidTubeDetail`; 12 points a ring, 24 for a version 2 node's pressed outlines, which are drawn on the outline, not round it: `braidTubesAround`, `BraidTubes::pressed`; carried to the scalp while following it), handed to the builder by `fillBraidTubes` and drawn as the item `braidTubes` (a lit surface in the sections' colors, `scaleSurface`): the app's `Kind::SurfaceColored` in the line path (the lookdev path steps aside), Maya's scale surface shading, Blender's display handler | `braid_tubes.h`, `graph_edit.h`, `groom_session.h`, `display.h` (`src/braid_tubes.cpp`) | `groomlab_core`: `GraphEdit.braid_tubes_*`, `braid_tube_names`, `renamed_braid_tubes`, `GroomSession.braid_tube_mesh(shown)`, `GroomSession.shown_node_guides(shown)`, `DisplaySettings.braid_tubes`, `DisplayBuilder.update(..., session=)` |
 | Whole-feature graph edits: Add Simulate, Load Guide Cache, Add Collider, Add Braid, Add Feathers, Add Scalp (where the nodes go, their links, the hair's Guides leaving a braid's or feather's group out) | `graph_inserts.h`, on `GraphEdit` | Maya: `GraphEdit.insert_braid`... (`bind_graph.cpp`) on `model._edit()`; Blender: the helper's `edit_graph` ops (`insert_braid`, `insert_feathers`..., [BLENDER.md](BLENDER.md)); the app: inside `editGraph` (Add Scalp: Maya and Blender; the app has no extra scalps yet) |
 | A node put into the flow: between two nodes, before or after one, on a link (a node dropped on a wire: its first input that takes the source, each tried as `connect` checks it) | `graph_inserts.h` (`insertBetween`, `insertBefore`, `insertAfter`, `insertOnLink`) | Maya: `GraphModel.insert_between`, `insert_before`, `insert_after`, `insert_on_link` (wrappers over `GraphEdit.insert_*`); Blender: the helper's `edit_graph` ops of those names (`pipeline.GraphEdits.insert_*`, `graph.insert_on_link`); the app: `GroomDocument::insertOnLink`, `addNode` |
 | A graph's pins (the reroute points links are drawn through): which routes and pins hold after a graph edit, their order, the next pin's id, joining two, a rename followed; for a host whose pin has one input, the routes it can draw | `graph_pins.h` (`prunePins`, `addPin`, `mergePins`, `setPinRoute`, `renamePinNode`...) | Maya: `GraphModel`'s pin methods over `groomlab_core.GraphPins` (`bind_graph.cpp`); Blender: the helper prunes on every `edit_graph` op, and `prune_pins` gives the add-on the pins its reroutes draw (`graph_tree.prune_pins`); the app: `GroomDocument::editGraph` and its pin edits |

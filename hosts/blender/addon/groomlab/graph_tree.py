@@ -450,7 +450,8 @@ class GroomLabNodeBase(object):
             op.node = self.gl_name
         if braid:  # Show Tubes: this node's section tubes (a Braid's) or its guides' tubes drawn in the viewport
             scalp = getattr(self.id_data, "gl_scalp", None)
-            op = row.operator("groomlab.graph_braid_tubes", text="", icon="MESH_CYLINDER",
+            op = row.operator("groomlab.graph_braid_tubes", text="",
+                              icon="HIDE_OFF" if tubes_as_guides(self) else "MESH_CYLINDER",
                               depress=braid_tubes_shown(scalp, self))
             op.node = self.gl_name
         if clump:  # Clump Colors: the strands colored by this node's clumps
@@ -997,15 +998,56 @@ def _curve_points(curve):
     return keys, linear, corners
 
 
+def _with_ends(keys):
+    """The keys with the curve's ends, a point at 0 and at 1 (the core's Ramp::withEnds, as every
+    host's curve editor shows a ramp): an end missing added holding the value there; one key, two
+    ends at its value."""
+    shown = sorted(keys, key=lambda k: k[0])
+    if len(shown) < 2:
+        return [(0.0, shown[0][1]), (1.0, shown[0][1])]
+    if shown[0][0] > 0.0:
+        shown.insert(0, (0.0, shown[0][1]))
+    if shown[-1][0] < 1.0:
+        shown.append((1.0, shown[-1][1]))
+    return shown
+
+
+def _pin_ends(curve):
+    """The curve's ends kept at 0 and 1 after an edit in Blender's curve widget (which can't lock
+    them): an end dragged sideways goes back to its place (its height kept), a removed end comes
+    back where it was. True when a point moved or came back."""
+    c = curve.mapping.curves[0]
+    try:
+        before = json.loads(curve.get("gl_written") or "null") or [[]]
+    except ValueError:
+        before = [[]]
+    old = before[0]
+    removed = len(c.points) < len(old)
+    done = False
+    for index, x in ((0, 0.0), (-1, 1.0)):
+        p = c.points[index]
+        if abs(float(p.location[0]) - x) <= 1e-6:
+            continue
+        if removed and old and abs(old[index][0] - x) <= 1e-6:
+            c.points.new(x, old[index][1])  # (an end removed: back)
+        else:
+            p.location = (x, float(p.location[1]))  # (an end dragged sideways: up and down only)
+        done = True
+    if done:
+        curve.mapping.update()
+    return done
+
+
 def write_ramp(node, param, value):
-    """The ramp in its Float Curve node: Blender's curve editor has no handles to drag, so a key the
-    value makes a corner (a slope each side) is a Vector point there, any other key an automatic one
-    (a key's own slope both sides shows as automatic; kept while the curve is not edited in Blender)."""
+    """The ramp in its Float Curve node, with its ends (a point at 0 and at 1, _with_ends): Blender's
+    curve editor has no handles to drag, so a key the value makes a corner (a slope each side) is a
+    Vector point there, any other key an automatic one (a key's own slope both sides shows as
+    automatic; kept while the curve is not edited in Blender)."""
     curve = ramp_node(node, param, create=True)
     keys, linear = ramp_keys(value)
     if not keys:
         keys = [(0.0, 1.0)]
-    shown = list(keys) if len(keys) >= 2 else [(0.0, keys[0][1]), (1.0, keys[0][1])]
+    shown = _with_ends(keys)
     m = curve.mapping
     c = m.curves[0]
     while len(c.points) > len(shown):
@@ -1022,17 +1064,16 @@ def write_ramp(node, param, value):
     m.update()
     curve["gl_written"] = json.dumps(_curve_points(curve))
     curve["gl_value"] = json.dumps(value)  # (what the curve stands for while it is not edited here)
-    curve["gl_single"] = len(keys) == 1
 
 
 def ramp_value(curve):
     """The ramp param's value the curve stands for: the value written, while the curve is not edited
-    in Blender; else its points, a Vector point a corner (straight toward each neighbor)."""
+    in Blender; else its points, a Vector point a corner (straight toward each neighbor), the ends
+    kept at 0 and 1 (_pin_ends)."""
     if not ramp_changed(curve) and curve.get("gl_value"):
         return json.loads(curve["gl_value"])
+    _pin_ends(curve)
     keys, linear, corners = _curve_points(curve)
-    if curve.get("gl_single") and len(keys) == 2 and keys[0][1] == keys[1][1]:
-        keys, corners = [(0.0, keys[0][1])], [False]
     if linear:
         return {"keys": [[k[0], k[1]] for k in keys], "linear": True}
 
@@ -2069,6 +2110,12 @@ def tube_nodes(scalp):
     return frozenset(name for name, f in node_facts(scalp).items() if f.get("tubes"))
 
 
+def tubes_as_guides(node):
+    """Whether the node's Show Tubes is Show Guides, an eye: its guides drawn as guides (they carry no
+    tubes: a To Guides node's; the core's GraphEdit::braidTubesAsGuides, node_facts)."""
+    return _fact(node, "tubesAsGuides")
+
+
 def viewable(node):
     """Whether View Up to Here takes the node: an output giving strands as connected (the core's
     GraphEdit::viewable, every host's eye button and V key)."""
@@ -2150,7 +2197,8 @@ def braid_tubes_shown(scalp, node):
 
 
 def toggle_braid_tubes(scalp, name):
-    """A click on a Braid's Show Tubes: its section tubes drawn in the viewport, or (lit) no more.
+    """A click on a node's Show Tubes: a Braid's section tubes, a node's guides' tubes, or (Show
+    Guides: tubes_as_guides) its guides drawn in the viewport, or (lit) no more.
     True when they show now. Display only: nothing evaluates again."""
     rt = groom.ensure(scalp)
     d = scalp.groomlab_tools

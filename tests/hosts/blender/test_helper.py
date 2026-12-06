@@ -77,8 +77,12 @@ def cli_hash(path):
     return int(re.search(r"^all=([0-9a-f]+)", out, re.M).group(1), 16)
 
 
-def cli_eval(groom, out, density=None, frame=1):
+def cli_eval(groom, out, density=None, frame=1, refined=False):
+    # Not `refined`: the strands' own points, to compare with the helper's evaluation (no points
+    # added where they turn sharply, as an export adds them).
     args = [CLI, "eval", groom, "-o", out, "-f", str(frame)]
+    if not refined:
+        args += ["--refine-angle", "0"]
     if density is not None:
         args += ["--density", repr(density)]
     run = subprocess.run(args, capture_output=True, text=True)
@@ -296,7 +300,7 @@ class GroomTest(HelperTestCase):
         ours = os.path.join(self.tmp, "helper.abc")
         self.h.call("export", session=s, format="alembic", path=ours, frames={"first": 1, "last": 1})
         theirs = os.path.join(self.tmp, "cli_full.abc")
-        cli_eval(os.path.join(self.tmp, "preset.groom"), theirs)
+        cli_eval(os.path.join(self.tmp, "preset.groom"), theirs, refined=True)
         self.assertEqual(cli_hash(ours), cli_hash(theirs))
         usd = os.path.join(self.tmp, "helper.usda")
         self.h.call("export", session=s, format="usd", path=usd)
@@ -366,6 +370,70 @@ class GroomTest(HelperTestCase):
         groom_normals = self.h.array(g["arrays"]["attributes"]["rootNormal"])
         np.testing.assert_allclose(host, np.stack([groom_normals[:, 0], -groom_normals[:, 2], groom_normals[:, 1]], 1),
                                    atol=1e-6)
+
+    def test_a_feather_underside_reaches_the_attributes_and_the_look(self):
+        """FeatherColor's underside: the look says so (the material builds its underside), and the
+        hair gets underColor (an RGB per point), underMix (per point) and the root normals the
+        view's side is taken from. Off (underStrength 0): neither under channel (the root normals
+        come with the barred feather's iridescence)."""
+        s = self.head_session(preset="feathers_barred")
+        wanted = ["underColor", "underMix", "rootNormal"]
+        r = self.h.call("evaluate", session=s, density=0.05, attributes=wanted)
+        self.assertEqual(r["errors"], [])
+        self.assertFalse(r["look"]["underside"])
+        self.assertEqual(sorted(r["missingAttributes"]), ["underColor", "underMix"])
+        after = next(c for c in self.h.call("get_graph", session=s)["graph"]["connections"] if c["to"] == "output")
+        under = self.h.call("edit_graph", session=s, op="add_node", type="FeatherColor")["name"]
+        self.h.call("edit_graph", session=s, op="connect", **{"from": after["from"], "to": under, "input": "strands"})
+        self.h.call("edit_graph", session=s, op="connect", **{"from": under, "to": "output", "input": after["input"]})
+        for param, value in (("pattern", "none"), ("underStrength", 0.75), ("underColor", [0.9, 0.85, 0.7])):
+            self.h.call("set_param", session=s, node=under, param=param, value=value)
+        r = self.h.call("evaluate", session=s, density=0.05, attributes=wanted)
+        self.assertEqual(r["errors"], [])
+        look = r["look"]
+        self.assertTrue(look["underside"] and look["colorsByRgb"])
+        self.assertAlmostEqual(look["undersideBand"], 0.1, places=6)
+        S, P = r["strandCount"], r["pointCount"]
+        at = r["arrays"]["attributes"]
+        self.assertEqual((at["underColor"]["scope"], at["underColor"]["shape"]), ("point", [P, 3]))
+        self.assertEqual((at["underMix"]["scope"], at["underMix"]["shape"][0]), ("point", P))
+        self.assertEqual((at["rootNormal"]["scope"], at["rootNormal"]["shape"]), ("strand", [S, 3]))
+        mix = self.h.array(at["underMix"])
+        self.assertAlmostEqual(float(mix.max()), 0.75, places=5)
+        color = self.h.array(at["underColor"])
+        np.testing.assert_allclose(color[0], [0.9, 0.85, 0.7], atol=1e-6)
+
+    def test_an_auto_part_on_the_guides_draws_the_lines_it_finds(self):
+        # A parting combed into the guides (leaning apart either side of the head's middle) and a
+        # Part of partsFrom auto on them before Interpolate: the lines it finds draw with the parts
+        # (none drawn), and go with it.
+        s = self.head_session(preset=None)
+        points = to_blender(HEAD[0])
+        center = points.mean(axis=0)
+        picked = [i for i in range(len(points)) if points[i, 2] > center[2] + 0.02][::6]
+        self.assertGreater(len(picked), 30)
+        curves = []
+        for i in picked:
+            side = 1.0 if points[i, 0] > center[0] else -1.0
+            lean = np.array([0.1 * side, 0.0, 0.03])
+            curves.append([points[i] + lean * (k / 4.0) for k in range(5)])
+        flat = np.array(curves, dtype=np.float32).reshape(-1, 3)
+        self.h.call("set_guides", session=s, **self.h.put(points=flat, counts=np.full(len(curves), 5, np.int32)))
+        self.h.call("evaluate", session=s, density=0.05)
+        self.assertEqual(self.h.call("display", session=s)["items"]["parts"]["vertexCount"], 0)
+        graph = self.h.call("get_graph", session=s)["graph"]
+        graph["nodes"].append({"name": "find", "type": "Part", "version": 3, "params": {"partsFrom": "auto", "strength": 0.0}})
+        for c in graph["connections"]:
+            if c["to"] == "interpolate" and c["input"] == "guides":
+                c["from"] = "find"
+        graph["connections"].append({"from": "guides", "to": "find", "input": "strands"})
+        self.h.call("set_graph", session=s, graph=graph)
+        self.h.call("evaluate", session=s, density=0.05)
+        self.assertGreater(self.h.call("display", session=s)["items"]["parts"]["vertexCount"], 0)
+        graph["nodes"][-1]["bypass"] = True
+        self.h.call("set_graph", session=s, graph=graph)
+        self.h.call("evaluate", session=s, density=0.05)
+        self.assertEqual(self.h.call("display", session=s)["items"]["parts"]["vertexCount"], 0)
 
     def test_guides_from_the_host_drive_the_groom_and_edit_incrementally(self):
         s = self.head_session()
@@ -704,7 +772,10 @@ class GroomTest(HelperTestCase):
         clump = self.h.call("edit_graph", session=s, op="add_node", type="Clump")["name"]
         spots = self.h.call("edit_graph", session=s, op="add_node", type="ToGuides")["name"]
         self.h.call("edit_graph", session=s, op="connect", **{"from": spots, "to": clump, "input": "centers"})
-        self.assertEqual(self.h.call("get_param", session=s, node=clump, param="centersFrom")["value"], "inputPoints")
+        self.assertEqual(self.h.call("get_param", session=s, node=clump, param="clumpBy")["value"], "centers")
+        # Unlinked in the node tree: nothing linked, it picks its own again (GraphEdit::disconnectByHand).
+        self.assertTrue(self.h.call("edit_graph", session=s, op="disconnect", to=clump, input="centers")["disconnected"])
+        self.assertEqual(self.h.call("get_param", session=s, node=clump, param="clumpBy")["value"], "count")
         for n in (clump, spots):
             self.h.call("edit_graph", session=s, op="remove_node", name=n)
         inserted = self.h.call("insert_preset", session=s, name="frizz", after="noise")
@@ -2220,6 +2291,31 @@ class ToolsTest(HelperTestCase):
         # The Whole Faces brush setting.
         self.call("tool_set", tool="paint", settings={"paintWholeFaces": True})
         self.assertTrue(self.call("tool_get")["settings"]["paintWholeFaces"])
+
+    def test_whole_faces_on_a_guide_map_fills_whole_guides(self):
+        # Issue 157: on a guide map Paint's Whole Faces (Whole guides) fills each guide a dab reaches,
+        # root to tip; without it a dab at a guide's tip paints only the points near it.
+        self.place_guides(3)
+        g = self.guides()
+        first = sorted(g)[0]
+        tip = self.cam.pixel(g[first][-1])
+        for whole in (False, True):
+            name = "band%d" % whole
+            self.call("map_create", name=name, kind="guides", value=0.0)
+            settings = dict(BASE, attribute=name, paintKind="guides", value=1.0, radius=6.0, falloff=0.0, paintWholeFaces=whole)
+            self.call("tool_set", tool="paint", settings=settings)
+            self.call("stroke_begin", view=self.cam.view(), x=tip[0], y=tip[1])
+            self.assertTrue(self.call("stroke_end")["committed"])
+            data = json.loads(self.texts()["guideData"])
+            painted = [d["pointAttributes"][name] for d in data["guides"] if name in (d.get("pointAttributes") or {})]
+            self.assertEqual(len(painted), 1, painted)  # the one guide reached
+            values = painted[0]
+            self.assertEqual(len(values), len(g[first]))
+            self.assertEqual(values[-1], 1.0)
+            if whole:
+                self.assertEqual(values, [1.0] * len(values))  # root to tip
+            else:
+                self.assertEqual(values[0], 0.0)  # the root, out of reach
 
     def test_map_management(self):
         self.place_guides(3)

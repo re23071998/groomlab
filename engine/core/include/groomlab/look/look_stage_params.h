@@ -81,7 +81,8 @@ int profileByArcSince(StageKind kind);
 template <class Get>
 void clumpShape(const ParamSet& clump, const Get& get, StageParams* s) {
     s->value[2] = static_cast<float>(get("flatness"));
-    // keepLength (look.slang ClumpCS; a Wet's levels and saved version 1-2 nodes: off).
+    // keepLength (look.slang ClumpCS, 1; version 4's walk along the pull, 2, readStageParams; a Wet's
+    // levels and saved version 1-2 nodes: off).
     s->value[3] = clump.has("keepLength") && clump.getBool("keepLength") ? 1.0f : 0.0f;
     // A Wet's level (version 2): its profiles over an absolute length (StageParams::rampSpan).
     if (clump.has("profileSpan") && clump.getDouble("profileSpan") > 0.0) {
@@ -143,6 +144,9 @@ std::shared_ptr<const std::vector<float>> widthBendScales(const StrandSet& in, d
 // A param holding a map of its own, or that or a field plugged in (as its node's evaluation reads it).
 bool ownMap(const ParamSet& params, const std::string& name);
 bool mappedParam(const ParamSet& params, const std::string& name);
+// A Noise counting its frequency per strand (frequencyPer strand), not per scene unit, along the
+// hair: each strand `frequency` waves whatever its length (look.slang noisePerLength off).
+bool noisePerStrand(const ParamSet& params);
 // Direction's mapped params of inclination, roll, strength, inclinationRandom and rollRandom (its
 // fields holding their values, in this order); a param of none: kDirectionNumber (look.slang
 // directionParam).

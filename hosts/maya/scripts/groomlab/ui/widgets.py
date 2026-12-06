@@ -312,6 +312,147 @@ def guard_wheel(root):
         widget.setProperty("groomlabWheelGuard", True)
 
 
+# -- Alt + middle drag scrolls ------------------------------------------------------------------
+#
+# As in Maya's Attribute Editor (issue #160): holding Alt and the middle button anywhere over a
+# panel's scrolling area (the tools window, the graph's params, a list in them) drags it, the
+# content following the pointer up and down, over its fields too. One filter on the application
+# serves every panel drag_scroll marked; a panel not marked (the graph's canvas, Maya's own) keeps
+# Alt + middle for itself.
+
+
+def _drag_scroll_area(widget):
+    """The scrolling area an Alt + middle drag at `widget` moves: the nearest one round it that can
+    scroll up and down, inside a panel drag_scroll marked (a list in the panel scrolls itself while
+    it can); None outside them.
+
+    Only the marked panels are looked through (Qt's isAncestorOf), never `widget`'s own parents: a
+    parentWidget() walk up from one of Maya's widgets inside the application's filter left PySide2
+    wrappers of it dead (the viewport's, held by the photo view's 2D gestures)."""
+    _drag_areas[:] = [a for a in _drag_areas if alive(a)]
+    for marked in _drag_areas:
+        if not marked.isAncestorOf(widget):  # (true of the panel itself too)
+            continue
+        area = None
+        for w in [marked] + marked.findChildren(QtWidgets.QAbstractScrollArea):
+            if isinstance(w, QtWidgets.QGraphicsView) or not w.isAncestorOf(widget):
+                continue
+            bar = w.verticalScrollBar()
+            if bar is not None and bar.maximum() > bar.minimum() and (area is None or area.isAncestorOf(w)):
+                area = w  # the nearest round `widget`
+        return area
+    return None
+
+
+_drag_areas = []  # the panels drag_scroll marked (deleted ones dropped as found)
+
+
+_HOVER_EVENTS = (QtCore.QEvent.Enter, QtCore.QEvent.Leave, QtCore.QEvent.HoverEnter, QtCore.QEvent.HoverMove,
+                 QtCore.QEvent.HoverLeave)
+
+
+def _unhover(widget, stop):
+    """`widget` and its parents up to `stop` shown as the pointer left them (their hover look: a
+    field, drop-down or slider under an Alt + middle drag is not being used): a leave event each
+    (a widget's own hover flag) and Qt's under-the-mouse state cleared (the theme's :hover)."""
+    w = widget
+    while w is not None:
+        if w.testAttribute(QtCore.Qt.WA_UnderMouse):
+            w.setAttribute(QtCore.Qt.WA_UnderMouse, False)
+            QtWidgets.QApplication.sendEvent(w, QtCore.QEvent(QtCore.QEvent.Leave))
+            if w.testAttribute(QtCore.Qt.WA_Hover):
+                try:
+                    zero = QtCore.QPointF(-1, -1)
+                    hover = QtGui.QHoverEvent(QtCore.QEvent.HoverLeave, zero, zero, zero)
+                except TypeError:  # PySide2: (type, pos, oldPos)
+                    hover = QtGui.QHoverEvent(QtCore.QEvent.HoverLeave, QtCore.QPoint(-1, -1), QtCore.QPoint(-1, -1))
+                QtWidgets.QApplication.sendEvent(w, hover)
+            w.update()
+        if w is stop:
+            break
+        w = w.parentWidget()
+
+
+class _DragScroll(QtCore.QObject):
+    """The application's filter drag_scroll installs: a press of the middle button with Alt in a
+    marked panel starts a drag (the press goes no further: no field under it takes it, and none
+    stays highlighted as if in use, nor lights up as the drag passes it), the moves scroll it, the
+    release ends it (Qt then gives the hover to whatever is under the pointer)."""
+
+    def __init__(self, parent=None):
+        super(_DragScroll, self).__init__(parent)
+        self.setObjectName("groomlabDragScroll")
+        self.area = None  # the area being dragged
+        self.start_y = 0
+        self.start_value = 0
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if kind == QtCore.QEvent.MouseButtonPress:
+            if (self.area is None and event.button() == QtCore.Qt.MiddleButton
+                    and qt.to_int(event.modifiers()) & qt.to_int(QtCore.Qt.AltModifier)
+                    and isinstance(obj, QtWidgets.QWidget)):
+                area = _drag_scroll_area(obj)
+                if area is not None:
+                    _unhover(obj, area)  # before the drag starts: its own leave events pass
+                    self.area = area
+                    self.start_y = qt.event_global_pos(event).y()
+                    self.start_value = area.verticalScrollBar().value()
+                    QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.ClosedHandCursor)
+                    return True
+            return False
+        if self.area is None:
+            return False
+        if kind in _HOVER_EVENTS:
+            return True
+        if kind == QtCore.QEvent.MouseMove:
+            if not alive(self.area):
+                self.stop()
+                return False
+            bar = self.area.verticalScrollBar()
+            bar.setValue(self.start_value - (qt.event_global_pos(event).y() - self.start_y))
+            return True
+        if kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.MiddleButton:
+            self.stop()
+            return True
+        if kind == QtCore.QEvent.MouseButtonDblClick:
+            return True
+        if kind in (QtCore.QEvent.ApplicationDeactivate, QtCore.QEvent.WindowDeactivate):
+            self.stop()
+        return False
+
+    def stop(self):
+        if self.area is not None:
+            self.area = None
+            QtWidgets.QApplication.restoreOverrideCursor()
+
+
+def drag_scroll(area):
+    """Alt + middle drag scrolls `area` (a QAbstractScrollArea: a panel's scrolling column) and the
+    lists in it. The application's filter is installed once (one left by a reloaded GroomLab is
+    replaced)."""
+    area.setProperty("groomlabDragScroll", True)
+    if not any(a is area for a in _drag_areas):
+        _drag_areas.append(area)
+    app =QtWidgets.QApplication.instance()
+    if app is None:
+        return
+    current = _drag_filter[0]
+    if current is not None and alive(current):
+        return
+    for old in app.findChildren(QtCore.QObject, "groomlabDragScroll"):
+        try:
+            app.removeEventFilter(old)
+            old.deleteLater()
+        except RuntimeError:
+            pass
+    _drag_filter[0] = _DragScroll(app)
+    app.installEventFilter(_drag_filter[0])
+
+
+_drag_filter = [None]
+
+
 # -- Maya quitting -------------------------------------------------------------------------------
 #
 # Maya does not delete its docks' widgets when it quits, nor finalize Python: the panels' wrappers
@@ -1469,6 +1610,29 @@ class ElidedLabel(QtWidgets.QLabel):
 
     def _elide(self):
         self.setText(self.fontMetrics().elidedText(self._full, QtCore.Qt.ElideRight, max(0, self.width())))
+
+
+def app_icon_dir():
+    """The app's icons (hosts/app/icons: its mono ui_*.svg glyphs, the node buttons' ui_node_*),
+    installed beside the shared definitions as ui/icons; "" when neither is there."""
+    from groomlab.ui import definitions
+    for folder in (os.path.join(definitions.folder(), "icons"),
+                   os.path.normpath(os.path.join(definitions.folder(), os.pardir, os.pardir, "hosts", "app", "icons"))):
+        if os.path.isdir(folder):
+            return folder
+    return ""
+
+
+def node_glyph(op_type, color, size=48):
+    """A QIcon of a node type's glyph (the app's ui_node_<Type>.svg, written by tools/make_icons.py)
+    in `color` (its category's): the Graph Editor bar's node buttons. Empty when it has none."""
+    path = os.path.join(app_icon_dir(), "ui_node_%s.svg" % op_type)
+    if not os.path.isfile(path):
+        return QtGui.QIcon()
+    if path not in _svg_cache:
+        with open(path, encoding="utf-8") as f:
+            _svg_cache[path] = f.read()
+    return QtGui.QIcon(_pixmap(_svg_cache[path].replace("#FFFFFF", color), size))
 
 
 def glyph(name, color=None, size=48):
@@ -2980,9 +3144,69 @@ def ramp_at(keys, handles, linear, t):
     return (2 * f3 - 3 * f2 + 1) * y0 + (f3 - 2 * f2 + f) * m0 + (-2 * f3 + 3 * f2) * y1 + (f3 - f2) * m1
 
 
+def _ramp_slopes(keys, handles, k):
+    """Key k's slopes (in, out) and handle lengths (in, out): its handles', else automatic."""
+    h = handles[k] if k < len(handles) else None
+    if h is not None:
+        return h[0], h[1], h[2], h[3]
+    s = ramp_auto_slope(keys, k)
+    return s, s, _THIRD, _THIRD
+
+
+def ramp_with_ends(keys, handles, linear):
+    """(keys, handles) with the curve's ends, a key at 0 and at 1: the core's Ramp::withEnds
+    (ramp.h), as every host's curve editor shows a ramp. An end missing is added holding the value
+    the ramp held there, the key beside it given the handles it had (flat toward the new end) so the
+    curve is the same; one key (or none): two ends at its value. (The keys here are in 0..1 already:
+    ramp_entries.)"""
+    keys, handles = [list(k) for k in keys], [None if h is None else list(h) for h in handles]
+    if len(keys) >= 2 and keys[0][0] == 0.0 and keys[-1][0] == 1.0:
+        return keys, handles
+    if len(keys) < 2:
+        v = keys[0][1] if keys else 1.0
+        return [[0.0, v], [1.0, v]], [None, None]
+    out_keys, out_handles = list(keys), list(handles)
+    add_first, add_last = keys[0][0] > 0.0, keys[-1][0] < 1.0
+    if add_first:
+        out_keys.insert(0, [0.0, keys[0][1]])
+        out_handles.insert(0, None)
+    if add_last:
+        out_keys.append([1.0, keys[-1][1]])
+        out_handles.append(None)
+    if not linear:
+        def keep(k, was, left):
+            s_in, s_out, l_in, l_out = _ramp_slopes(keys, handles, was)
+            want = [0.0, s_out, _THIRD, l_out] if left else [s_in, 0.0, l_in, _THIRD]
+            if list(_ramp_slopes(out_keys, out_handles, k)) != want:
+                out_handles[k] = want
+        first_at, last_at = (1 if add_first else 0), len(out_keys) - (2 if add_last else 1)
+        if add_first:
+            keep(first_at, 0, True)
+        if add_last:
+            keep(last_at, len(keys) - 1, False)
+    return out_keys, out_handles
+
+
+def ramp_add_key(keys, handles, p, v):
+    """An inner key at (p, v) on a ramp with its ends: after any key at p, never past an end (the
+    core's Ramp::addKey). Returns its index."""
+    if keys:
+        p = min(max(p, keys[0][0]), keys[-1][0])
+    k = len([key for key in keys if key[0] <= p])
+    if len(keys) >= 2:
+        k = min(max(k, 1), len(keys) - 1)
+    keys.insert(k, [p, v])
+    handles.insert(k, None)
+    return k
+
+
 class RampEditor(QtWidgets.QWidget):
     """A curve editor for ramp params: [[position, value], ...], a smooth curve through the keys
     (as the core evaluates them), or {"keys": [...], "linear": true} for straight segments.
+
+    The curve has its ends, a key at 0 and at 1 (ramp_with_ends: added where a value has none, the
+    curve the same; the value as it came until an edit), dragged up and down only and never
+    removed, each showing one handle (the one into the curve).
 
     Drag a key to move it; click empty space to add one. The key last picked shows its handles
     (issue #102): drag one to set the key's slope (both sides) and that handle's length (farther out
@@ -3023,6 +3247,24 @@ class RampEditor(QtWidgets.QWidget):
             self.linear = linear
         self.keys, self.handles = keys, handles
         self._sort()
+        # With its ends (the core's Ramp::withEnds); value() gives the value as it came until the
+        # curve is edited.
+        read = bool(self.keys)
+        self.keys, self.handles = ramp_with_ends(self.keys, self.handles, self.linear)
+        self._loaded = (value, self._state()) if read else None
+
+    def _state(self):
+        return [list(k) for k in self.keys], [None if h is None else list(h) for h in self.handles], self.linear
+
+    def is_end(self, k):
+        """Whether key k is an end (at 0 or 1: moved up and down only, never removed)."""
+        return len(self.keys) >= 2 and k in (0, len(self.keys) - 1)
+
+    def handle_shown(self, k, side):
+        """Whether key k's handle on that side (0 in, 1 out) shows: an end's one, into the curve."""
+        if not self.is_end(k):
+            return True
+        return side == (1 if k == 0 else 0)
 
     def _sort(self, follow=None):
         """The keys in order, each with its handles; returns where key `follow` (an index) went."""
@@ -3111,7 +3353,7 @@ class RampEditor(QtWidgets.QWidget):
         if k is None or self.linear or k >= len(self.keys):
             return None
         for side, at in enumerate(self.handle_points(k)):
-            if QtCore.QLineF(at, point).length() < 7:
+            if self.handle_shown(k, side) and QtCore.QLineF(at, point).length() < 7:
                 return k, side
         return None
 
@@ -3169,6 +3411,8 @@ class RampEditor(QtWidgets.QWidget):
             at = self.to_screen(*self.keys[picked])
             set_ = self.handles[picked] is not None
             for side, end in enumerate(self.handle_points(picked)):
+                if not self.handle_shown(picked, side):
+                    continue
                 hot = self._handle == (picked, side)
                 painter.setPen(QtGui.QPen(t.qcolor("ui.textDim"), 1))
                 painter.drawLine(at, end)
@@ -3197,12 +3441,13 @@ class RampEditor(QtWidgets.QWidget):
     # -- Editing ---------------------------------------------------------------------
 
     def value(self):
+        loaded = getattr(self, "_loaded", None)
+        if loaded is not None and loaded[1] == self._state():
+            return loaded[0]  # (not edited: as it came)
         return ramp_value(self.keys, self.handles, self.linear)
 
     def setValue(self, keys):
         self._set(keys or [])
-        if not self.keys:
-            self.keys, self.handles = [[0.0, 1.0]], [None]
         if self._picked is not None and self._picked >= len(self.keys):
             self._picked = None
         self.update()
@@ -3248,9 +3493,7 @@ class RampEditor(QtWidgets.QWidget):
             return
         if i is None:
             p, v = self.from_screen(pos)
-            self.keys.append([p, v])
-            self.handles.append(None)
-            i = self._sort(len(self.keys) - 1)
+            i = ramp_add_key(self.keys, self.handles, p, v)  # (between the ends)
         self._drag = i
         self._picked = i
         self.update()
@@ -3262,6 +3505,7 @@ class RampEditor(QtWidgets.QWidget):
             slope, length = self.slope_toward(k, side, pos)
             h = self.handles[k]
             alone = bool(event.modifiers() & QtCore.Qt.AltModifier) or (h is not None and h[0] != h[1])
+            alone = alone and not self.is_end(k)  # (an end's one handle: both sides, the outer doing nothing)
             slopes, lengths = list(self.slopes(k)), list(self.lengths(k))
             if alone:
                 slopes[side] = slope
@@ -3280,6 +3524,8 @@ class RampEditor(QtWidgets.QWidget):
                 self.update()
             return
         p, v = self.from_screen(pos)
+        if self.is_end(self._drag):
+            p = self.keys[self._drag][0]  # (an end stays at 0 or 1: up and down only)
         self.keys[self._drag] = [p, v]
         self._drag = self._sort(self._drag)
         self._picked = self._drag
@@ -3304,6 +3550,8 @@ class RampEditor(QtWidgets.QWidget):
         menu = QtWidgets.QMenu(self)
 
         def remove():
+            if self.is_end(i):
+                return
             del self.keys[i]
             del self.handles[i]
             self._picked = None
@@ -3320,7 +3568,9 @@ class RampEditor(QtWidgets.QWidget):
             self.committed.emit(self.value())
 
         remove_action = menu.addAction("Remove Key", remove)
-        remove_action.setEnabled(len(self.keys) > 2)
+        remove_action.setEnabled(not self.is_end(i))
+        if self.is_end(i):
+            remove_action.setToolTip("The curve's ends stay (at 0 and 1: drag them up and down)")
         menu.addAction("Corner", corner).setToolTip("Straight toward each neighbor: a sharp turn at the key")
         auto_action = menu.addAction("Auto Handles", auto)
         auto_action.setToolTip("The key's slope worked out from its neighbors again")

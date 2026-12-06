@@ -224,6 +224,39 @@ inline float rampHermite(float f, float v0, float m0, float v1, float m1) {
 }
 // A handle's length as a share of its span when it is not set otherwise: the cubic Hermite's.
 SHARED_CONST float kRampHandleLength = 1.0f / 3.0f;
+// rampWeighted's Bezier: its x at parameter u, the inner points' x at x1 and x2.
+inline float rampBezierX(float u, float x1, float x2) {
+    const float s = 1.0f - u;
+    return 3.0f * s * s * u * x1 + 3.0f * s * u * u * x2 + u * u * u;
+}
+// The halvings rampWeighted finds the Bezier's parameter at x = f by: this many, from [0, 1].
+SHARED_CONST uint kRampBezierSteps = 24u;
+// Its parameter u at x = f: halved kRampBezierSteps times, the middle of what is left. The CPU
+// (C++, and the CPU engine's kernels) reads the first halvings' x from a table made of the very
+// same sums at the very same u (ramp.cpp rampBezierUTable: a profile asks it at every point of
+// every strand), so it answers to the bit what the halving does; the GPU halves.
+#ifdef __SLANG__
+float rampBezierU(float f, float x1, float x2) {
+    __target_switch {
+    case cpp: __intrinsic_asm "groomlab_ramp_bezier_u($0, $1, $2)";
+    default:
+        float lo = 0.0f, hi = 1.0f;
+        SHARED_UNROLL for (uint i = 0u; i < kRampBezierSteps; ++i) {
+            const float u = 0.5f * (lo + hi);
+            const float x = rampBezierX(u, x1, x2);
+            if (x < f) {
+                lo = u;
+            } else {
+                hi = u;
+            }
+        }
+        return 0.5f * (lo + hi);
+    }
+}
+#else
+float rampBezierUTable(float f, float x1, float x2);
+inline float rampBezierU(float f, float x1, float x2) { return rampBezierUTable(f, x1, x2); }
+#endif
 // A span between keys with handles of other lengths (issue #102): the cubic Bezier from (0, v0)
 // to (1, v1) whose inner points sit w0 along the first key's out handle and w1 back along the
 // second key's in handle (each a share of the span; m0 and m1 the slopes times the span), at
@@ -239,18 +272,7 @@ inline float rampWeighted(float f, float v0, float m0, float w0, float v1, float
         b = b / both;
     }
     const float x1 = a, x2 = 1.0f - b;
-    float lo = 0.0f, hi = 1.0f;
-    SHARED_UNROLL for (uint i = 0u; i < 24u; ++i) {
-        const float u = 0.5f * (lo + hi);
-        const float s = 1.0f - u;
-        const float x = 3.0f * s * s * u * x1 + 3.0f * s * u * u * x2 + u * u * u;
-        if (x < f) {
-            lo = u;
-        } else {
-            hi = u;
-        }
-    }
-    const float u = 0.5f * (lo + hi);
+    const float u = rampBezierU(f, x1, x2);
     const float s = 1.0f - u;
     const float y1 = v0 + a * m0, y2 = v1 - b * m1;
     return s * s * s * v0 + 3.0f * s * s * u * y1 + 3.0f * s * u * u * y2 + u * u * u * v1;
@@ -471,6 +493,29 @@ inline float curlLocalFrequency(float frequency, float profileValue, float w, fl
     const float p = profileValue > 0.0f ? profileValue : 0.0f;
     const float n = spacingRandom > 0.0f ? curlSpacingRate(key, abs(frequency) * w) : 0.0f;
     return frequency * p * (1.0f + spacingRandom * n);
+}
+
+// A draw in [0, 1) of a curl's key, salted (its switchbacks', skips' and lock's numbers: none of
+// the four draws of their own).
+inline float curlDraw(uint key, uint salt) { return float(curlHash(key ^ salt) >> 8) * (1.0f / 16777216.0f); }
+
+// ---- Switchbacks: the curl's hand flips along the hair (Curl's switchbacks) ----------------------
+//
+// The hand goes from +1 to -1 by smoothstep over `width` turns from `at` (turns from the root,
+// unsigned), and back to +1 over `width` from `back` (a double switchback; back below 0: never).
+// The curl winds by G(T) = ∫0^T hand: in closed form, I(x) = ∫0^x smoothstep(y / width) dy being
+// width (u³ - u⁴/2) at u = x / width within the flip and x - width / 2 past it. Where the hand is 0
+// the angle stands: the hair runs straight a moment, then winds the other way.
+inline float curlFlipIntegral(float x, float width) {
+    if (!(x > 0.0f)) return 0.0f;
+    if (x >= width) return x - 0.5f * width;
+    const float u = x / width;
+    return width * u * u * u * (1.0f - 0.5f * u);
+}
+inline float curlSwitchbackTurns(float turns, float at, float back, float width) {
+    float g = turns - 2.0f * curlFlipIntegral(turns - at, width);
+    if (back >= 0.0f) g += 2.0f * curlFlipIntegral(turns - back, width);
+    return g;
 }
 
 #ifndef __SLANG__

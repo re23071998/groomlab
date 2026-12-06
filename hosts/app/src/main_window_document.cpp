@@ -214,6 +214,9 @@ void MainWindow::refreshCards() {
         textures += n.textures;
     }
     panel->setStats(cards, triangles, textures, document_->bakeStale());
+    // Coverage error: the numbers of the last measure (updateDisplay's), while the cards show by it.
+    const std::shared_ptr<const CardCoverage> coverage = settings_.cardCoverage ? document_->cardCoverage() : nullptr;
+    panel->setCoverageText(coverage && view.cards ? QString::fromStdString(cardCoverageText(*view.cards, *coverage)) : QString());
 }
 
 void MainWindow::bakeCards() {
@@ -580,6 +583,7 @@ ViewRequest MainWindow::viewRequest() const {
     request.density = static_cast<float>(density_->value());
     request.pointBudget = budget_->value() * 1000.0;
     request.sculptDensity = brush_.sculptDensity;
+    request.sculptSegments = brush_.sculptSegments;
     // The cards are built (at full density, on the session's own card document) while they
     // show, or while Cards mode is up so its panel's numbers are live.
     const CardsPanel* cardsPanel = shell_->cardsPanel();
@@ -638,9 +642,12 @@ void MainWindow::reevaluate(bool quiet) {
     // bake as a surface beside the props (the lookdev path draws no builder triangles).
     const bool showCards = cardsPanel->showCards() && shown.cards && !shown.cards->cards.empty();
     const CardBakeFiles* bake = document_->lastBake();
-    const bool textured = showCards && cardsPanel->textures() && bake && !bake->preview.empty();
+    // Coverage error: each card in its error's color (the builder's item, not the textured surface).
+    const bool coverage = showCards && cardsPanel->coverage();
+    const bool textured = showCards && !coverage && cardsPanel->textures() && bake && !bake->preview.empty();
     settings_.cardsView = showCards;
     settings_.drawCards = showCards && !textured;
+    settings_.cardCoverage = coverage;
     // The cards are judged on their own, as a game sees them; the guides belong to Groom mode
     // (Look mode shows the hair alone).
     settings_.guides = guides_->isChecked() && !showCards && shell_->mode() == OverlayHost::Mode::Groom;
@@ -722,7 +729,7 @@ bool MainWindow::commitAsync(const ViewRequest& request) {
     // A GPU drag or stroke in flight plans from the session's document: commits wait for its end.
     if (gpu_.dragging() || gpu_.strokeArmed()) return false;
     if (!lastRequest_ || lastRequest_->density != request.density || lastRequest_->pointBudget != request.pointBudget ||
-        lastRequest_->sculptDensity != request.sculptDensity || lastRequest_->viewNode != request.viewNode ||
+        lastRequest_->sculptDensity != request.sculptDensity || lastRequest_->sculptSegments != request.sculptSegments || lastRequest_->viewNode != request.viewNode ||
         lastRequest_->time != document_->time() || lastRequest_->wantCards != request.wantCards) {
         return false;
     }
@@ -860,6 +867,7 @@ void MainWindow::warmStroke() {
     request.density = static_cast<float>(density_->value());
     request.pointBudget = budget_->value() * 1000.0;
     request.sculptDensity = brush_.sculptDensity;
+    request.sculptSegments = brush_.sculptSegments;
     // With commits off the UI thread the warm goes there too (after any commit: they run in
     // order), taken in by landCommit; a stroke pressed first takes it in at its first dab.
     if (asyncCommits_ && !headless_) {

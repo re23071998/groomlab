@@ -1204,7 +1204,7 @@ class GraphModel(object):
         fed that input. The link records the output only when it is not the first. The core
         checks it (graph_edit.h, the app's node graph's too): the types must fit, no cycle.
         by_hand: a link the user drew (GraphEdit::connectByHand): the node is set to use it where
-        a dropdown says whether it does (a Clump of centersFrom pick fed centers: inputPoints)."""
+        a dropdown says whether it does (a Clump fed curves: clumpBy centers)."""
         edit = self._edit()
         with _core_errors():
             if by_hand:
@@ -1215,10 +1215,15 @@ class GraphModel(object):
                 edit.connect(src, dst, input_name, output or "")
         self.connections = json.loads(edit.to_json()).get("connections", [])
 
-    def disconnect(self, dst, input_name):
-        """Remove what feeds dst's input (the core's disconnect)."""
+    def disconnect(self, dst, input_name, by_hand=False):
+        """Remove what feeds dst's input (the core's disconnect). by_hand: a link the user took
+        away (GraphEdit::disconnectByHand): a Clump left clumping by centers with none linked picks
+        its own again (clumpBy count)."""
         edit = self._edit()
-        if edit.disconnect(dst, input_name):
+        if by_hand:
+            if edit.disconnect_by_hand(dst, input_name):
+                self._take(edit)
+        elif edit.disconnect(dst, input_name):
             self.connections = json.loads(edit.to_json()).get("connections", [])
 
     def clump_color_source(self, name):
@@ -1250,6 +1255,11 @@ class GraphModel(object):
         """Whether the node has Show on Scalp: a Layers or ColorLayers node's maps combined, shown on
         the scalp (the core's GraphEdit.scalp_view_offered)."""
         return name in self.nodes and self._query().scalp_view_offered(name)
+
+    def braid_tubes_as_guides(self, name):
+        """Whether the node's Show Tubes is Show Guides, an eye: its guides drawn as guides (they carry
+        no tubes: a To Guides node's; the core's GraphEdit.braid_tubes_as_guides)."""
+        return name in self.nodes and self._query().braid_tubes_as_guides(name)
 
     def braid_tubes_offered(self, name):
         """Whether the node has Show Tubes: a Braid (its section tubes), or a node giving guides (the

@@ -73,29 +73,6 @@ QString nameRule() {
     return MapsPanel::tr("A map's name: letters, digits and _, not starting with a digit (as Maya names them)");
 }
 
-// A small swatch for the list (Maya's _map_icon): a gray ramp for a gray map, red green blue for a
-// color map.
-QIcon mapIcon(bool color, qreal dpr) {
-    const int size = 12;
-    QPixmap pixmap(QSize(size, size) * dpr);
-    pixmap.setDevicePixelRatio(dpr);
-    pixmap.fill(Qt::transparent);
-    QPainter p(&pixmap);
-    p.setPen(Qt::NoPen);
-    if (color) {
-        const int third = size / 3;
-        const QColor colors[] = {QColor(0xe0, 0x46, 0x4b), QColor(0x3f, 0xbf, 0x5f), QColor(0x3d, 0x7e, 0xff)};
-        for (int i = 0; i < 3; ++i) p.fillRect(QRect(i * third, 0, i < 2 ? third : size - 2 * third, size), colors[i]);
-    } else {
-        QLinearGradient ramp(0, 0, size, 0);
-        ramp.setColorAt(0.0, QColor(0x10, 0x10, 0x10));
-        ramp.setColorAt(1.0, QColor(0xf0, 0xf0, 0xf0));
-        p.fillRect(QRect(0, 0, size, size), QBrush(ramp));
-    }
-    p.end();
-    return QIcon(pixmap);
-}
-
 QString choiceTip(const char* list, const std::string& value) {
     for (const ui::json& c : defs().choices(list)) {
         if (c.value("value", std::string()) == value) return qs(c.value("tip", std::string()));
@@ -290,12 +267,15 @@ MapsPanel::MapsPanel(QWidget* parent) : QWidget(parent) {
         // Whole Faces: each dab fills the scalp's faces under it, no falloff (BrushToolSettings::paintWholeFaces),
         // a switch row as every toggle.
         wholeFaces_ = new QCheckBox(tr("Whole Faces"), paintBox);
-        wholeFaces_->setToolTip(tr("The brush fills the scalp's faces under it all the way, no falloff: masks by face (a vertex or "
-                                   "texture map; Shift+drag still smooths)"));
         wholeFaces_->setObjectName(QStringLiteral("paintWholeFaces"));
         wholeFaces_->setChecked(false);
         connect(wholeFaces_, &QCheckBox::toggled, this, [this] { applyPaintSettings(); });
-        paintLayout->addWidget(switchRow(paintBox, wholeFaces_));
+        QFrame* row = switchRow(paintBox, wholeFaces_);
+        for (QLabel* label : row->findChildren<QLabel*>()) {
+            if (label->text() == tr("Whole Faces")) wholeFacesLabel_ = label;  // (switchRow's: the name, renamed on a guide map)
+        }
+        refreshWholeFaces();
+        paintLayout->addWidget(row);
     }
     valueRow_ = new QWidget(paintBox);
     auto* valueLine = new QHBoxLayout(valueRow_);
@@ -949,7 +929,25 @@ void MapsPanel::refreshRows() {
     useFor_->setEnabled(has);
     bar_->refresh();
     paintBar_->refresh();
+    refreshWholeFaces();
     updating_ = false;
+}
+
+void MapsPanel::refreshWholeFaces() {
+    if (!wholeFaces_) return;
+    const bool guides = document_ && selectedKind() == "guides";
+    const QString tip = guides ? tr("The brush fills each guide it reaches all the way, root to tip, no falloff: masks by guide "
+                                    "(Shift+drag still smooths)")
+                               : tr("The brush fills the scalp's faces under it all the way, no falloff: masks by face (Shift+drag "
+                                    "still smooths)");
+    wholeFaces_->setToolTip(tip);
+    if (wholeFacesLabel_) {
+        wholeFacesLabel_->setText(guides ? tr("Whole Guides") : tr("Whole Faces"));
+        wholeFacesLabel_->setToolTip(tip);
+    }
+    if (guides == wholeGuides_) return;
+    wholeGuides_ = guides;
+    emit wholeGuidesChanged(guides);
 }
 
 void MapsPanel::refreshPaintToggle() {

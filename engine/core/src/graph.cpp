@@ -10,6 +10,7 @@
 #include <functional>
 #include <mutex>
 #include <set>
+#include <tuple>
 #include <unordered_map>
 
 #include <type_traits>
@@ -1185,11 +1186,57 @@ std::string Graph::strandResolutionNote(NodeId id, bool viewport) const {
            " (a Resample sets only its own branch's)";
 }
 
+bool Graph::guidesBraided(NodeId id, bool viewport) const {
+    const auto at = nodes_.find(id);
+    if (at == nodes_.end() || at->second.op->typeName() != op::kScatter) return false;
+    const Node& scatter = at->second;
+    if (scatter.inputs.size() < 2 || scatter.inputs[1] == kNoNode) return false;
+    // An output and the outputs it is handed on from: through each node that hands guides on (its
+    // first input and its output taking guides or curves: a Curl on guides), to where they start.
+    using Source = std::pair<NodeId, std::size_t>;
+    auto upstream = [this](Source s, const std::function<bool(const Source&)>& visit) {
+        for (std::size_t hops = 0; hops <= nodes_.size(); ++hops) {
+            if (visit(s)) return true;
+            const auto it = nodes_.find(s.first);
+            if (it == nodes_.end()) return false;
+            const Node& n = it->second;
+            const std::vector<PortSpec> ins = n.op->inputs(), outs = n.op->outputs();
+            const auto guideLike = [](PortType t) { return t == PortType::Guides || t == PortType::Curves; };
+            if (ins.empty() || n.inputs.empty() || n.inputs[0] == kNoNode || !guideLike(ins[0].type) ||
+                s.second >= outs.size() || !guideLike(outs[s.second].type)) {
+                return false;
+            }
+            s = {n.inputs[0], n.inputOutputs[0]};
+        }
+        return false;
+    };
+    std::set<Source> scattered;
+    upstream({scatter.inputs[1], scatter.inputOutputs[1]}, [&](const Source& s) {
+        scattered.insert(s);
+        return false;
+    });
+    for (const auto& [braidId, braid] : nodes_) {
+        if (braid.op->typeName() != op::kBraid || off(braid, viewport)) continue;
+        if (braid.inputs.size() < 2 || braid.inputs[1] == kNoNode) continue;
+        if (braid.op->params().getString("join") == "tube") continue;  // (its tubes are hair's footprints: Interpolate fills them)
+        if (upstream({braid.inputs[1], braid.inputOutputs[1]}, [&](const Source& s) { return scattered.count(s) > 0; })) return true;
+    }
+    return false;
+}
+
 EvalContext Graph::nodeContext(NodeId id, const EvalContext& ctx, const Keys& keys) const {
     EvalContext out = ctx;
     if (!keys.segments.empty()) {
         const auto it = keys.segments.find(id);
         out.strandSegments = it == keys.segments.end() ? 0 : it->second.segments;
+    }
+    out.guidesBraided = guidesBraided(id, ctx.viewport);
+    if (ctx.strokeSegments > 0 && nodeRecord(id).op->typeName() == op::kResample) {
+        // A stroke's cap is the strands' only: guides resampled keep their points.
+        try {
+            if (outputType(id) == PortType::Guides) out.strokeSegments = 0;
+        } catch (const GraphError&) {
+        }
     }
     if (const auto it = keys.externals.find(id); it != keys.externals.end()) out.externals = it->second;
     return out;
@@ -1874,6 +1921,9 @@ std::vector<Value> Graph::evaluateWithKeys(NodeId id, const EvalContext& graphCt
             const std::string own = node.op->note(ctx);
             if (!own.empty()) note += (note.empty() ? "" : "; ") + own;
         }
+        // What it found and read of the parts, with this result.
+        node.found = passThrough ? nullptr : node.op->partsFound();
+        node.partsRead = passThrough ? nullptr : valueAs<PartsPtr>(ctx.external("parts"));
         // Made again incrementally: its params and its inputs' strands are what its last run had,
         // so what that run noted still holds unless the operator noted something now.
         if (!note.empty()) {
@@ -1963,7 +2013,9 @@ void Graph::setCacheIntermediates(bool enabled) {
 void Graph::adoptCache(const Graph& previous) {
     std::map<std::string, const Node*> byLabel;
     for (const auto& [id, node] : previous.nodes_) {
-        if (node.hasCache) adopted_[node.cachedKey] = Adopted{node.cachedValues, node.serial, node.consumed, node.passedOn};
+        if (node.hasCache) {
+            adopted_[node.cachedKey] = Adopted{node.cachedValues, node.serial, node.consumed, node.passedOn, node.found, node.partsRead};
+        }
         if (!node.label.empty()) byLabel[node.label] = &node;
     }
     for (auto& [id, node] : nodes_) {
@@ -1986,6 +2038,8 @@ void Graph::adoptCache(const Graph& previous) {
         node.changes.clear();
         node.changesBase = 0;
         node.passedOn = was.passedOn;
+        node.found = was.found;
+        node.partsRead = was.partsRead;
         node.ownPoints = false;
         node.spare.reset();
         node.spareChanges.reset();
@@ -2002,7 +2056,9 @@ void Graph::releaseSpares() {
 void Graph::offerResults(const Graph& evaluated) {
     if (&evaluated == this) return;
     for (const auto& [id, node] : evaluated.nodes_) {
-        if (node.hasCache) adopted_[node.cachedKey] = Adopted{node.cachedValues, node.serial, node.consumed, node.passedOn};
+        if (node.hasCache) {
+            adopted_[node.cachedKey] = Adopted{node.cachedValues, node.serial, node.consumed, node.passedOn, node.found, node.partsRead};
+        }
     }
 }
 
@@ -2019,6 +2075,8 @@ void Graph::adopt(Node& node, const Adopted& adopted, std::uint64_t key, std::ui
     node.changes.clear();
     node.changesBase = 0;
     node.passedOn = adopted.passedOn;
+    node.found = adopted.found;
+    node.partsRead = adopted.partsRead;
     node.ownPoints = false;
     node.spare.reset();
     node.spareChanges.reset();
@@ -2155,20 +2213,25 @@ std::vector<SoftPart> Graph::softParts(NodeId output, const EvalContext& ctx) {
 
 void Graph::softenParts(const EvalContext& ctx, Keys& keys) {
     const PartsPtr base = valueAs<PartsPtr>(ctx.external("parts"));
-    if (!base || base->empty()) return;
+    const bool painted = base && !base->empty();
+    if (!painted && !anyHandsOnParts(ctx)) return;
     // (Their params' own keys: nothing made here is keyed by the parts they soften.)
     Keys own;
     own.segments = keys.segments;
     Transient transient;
     const auto softs = softPartNodes(nodesReachingOutput(), ctx, own, cacheIntermediates_ ? nullptr : &transient);
     keys.ran.insert(own.ran.begin(), own.ran.end());
-    if (softs.empty()) {
+    keys.softs = softs;  // (handOnFoundParts: the parts found before them softened alike)
+    const bool any = std::any_of(softs.begin(), softs.end(), [](const auto& s) { return !s.second.found; });
+    if (!any || !painted) {
         softParts_.clear();
         return;
     }
-    // The Part nodes after each node (through any input), by their place in `softs`.
+    // The Part nodes after each node (through any input), by their place in `softs`: those softening
+    // the painted parts (a Part's own found ones are handOnFoundParts').
     std::map<NodeId, std::set<std::size_t>> after;
     for (std::size_t i = 0; i < softs.size(); ++i) {
+        if (softs[i].second.found) continue;
         std::vector<NodeId> stack = nodeRecord(softs[i].first).inputs;
         while (!stack.empty()) {
             const NodeId n = stack.back();
@@ -2185,7 +2248,8 @@ void Graph::softenParts(const EvalContext& ctx, Keys& keys) {
         if (!externals) {
             std::vector<const SoftPart*> these;
             for (const std::size_t i : parts) these.push_back(&softs[i].second);
-            const PartsPtr soft = softenedParts(base, these, ctx, &made);
+            const ExternalInputs::Entry* entry = ctx.externals ? ctx.externals->find("parts") : nullptr;
+            const PartsPtr soft = softenedParts(base, entry ? entry->hash : 0, these, ctx, &made);
             keys.softened.emplace_back();
             keys.softened.back().setParent(ctx.externals);
             keys.softened.back().set("parts", soft, soft->contentHash());
@@ -2196,13 +2260,12 @@ void Graph::softenParts(const EvalContext& ctx, Keys& keys) {
     softParts_ = std::move(made);
 }
 
-PartsPtr Graph::softenedParts(const PartsPtr& base, const std::vector<const SoftPart*>& softs, const EvalContext& ctx,
-                              std::map<std::uint64_t, PartsPtr>* made) const {
+PartsPtr Graph::softenedParts(const PartsPtr& base, std::uint64_t baseKey, const std::vector<const SoftPart*>& softs,
+                              const EvalContext& ctx, std::map<std::uint64_t, PartsPtr>* made) const {
     // Keyed by the parts, each node's strength and what a map or field of it reads, and the guides a
     // guide layer blends from.
-    const ExternalInputs::Entry* partsEntry = ctx.externals ? ctx.externals->find("parts") : nullptr;
     const ExternalInputs::Entry* guidesEntry = ctx.externals ? ctx.externals->find("guides") : nullptr;
-    std::uint64_t key = hashCombine(partsEntry ? partsEntry->hash : 0, 0x50F7u);
+    std::uint64_t key = hashCombine(baseKey, 0x50F7u);
     for (const SoftPart* soft : softs) {
         const ParamValue& strength = soft->strength.get("strength");
         key = hashString(hashParam(key, strength), soft->part);
@@ -2262,6 +2325,276 @@ PartsPtr Graph::softenedParts(const PartsPtr& base, const std::vector<const Soft
     return (*made)[key] = base->withFirmness(std::move(firmness), key);
 }
 
+bool Graph::anyHandsOnParts(const EvalContext& ctx) const {
+    const std::set<NodeId> live = nodesReachingOutput();
+    for (const auto& [id, node] : nodes_) {
+        if (!live.empty() && !live.count(id)) continue;
+        if (off(node, ctx.viewport) || affectOf(*node.op) == AffectKind::None) continue;
+        if (node.op->handsOnParts()) return true;
+    }
+    return false;
+}
+
+namespace {
+
+// The nodes making `output` (it too), each after every node before it (inputs first, in slot order).
+template <typename Nodes>
+std::vector<NodeId> upstreamFirst(const Nodes& nodes, NodeId output) {
+    std::vector<NodeId> order;
+    std::set<NodeId> seen;
+    // (Iterative post-order: a node is put down once all its inputs are.)
+    std::vector<std::pair<NodeId, std::size_t>> stack;
+    if (output != 0 && nodes.count(output)) stack.emplace_back(output, 0);
+    seen.insert(output);
+    while (!stack.empty()) {
+        auto& [n, next] = stack.back();
+        const auto& inputs = nodes.at(n).inputs;
+        if (next < inputs.size()) {
+            const NodeId src = inputs[next++];
+            if (src != 0 && nodes.count(src) && seen.insert(src).second) stack.emplace_back(src, 0);
+            continue;
+        }
+        order.push_back(n);
+        stack.pop_back();
+    }
+    return order;
+}
+
+}  // namespace
+
+void Graph::handOnFoundParts(NodeId target, const EvalContext& ctx, Keys& keys, Transient* transient) {
+    if (keys.softs.empty() && !anyHandsOnParts(ctx)) return;
+    const std::vector<NodeId> order = upstreamFirst(nodes_, target);
+    std::vector<NodeId> finders;
+    for (const NodeId n : order) {
+        const Node& node = nodeRecord(n);
+        if (n == target || off(node, ctx.viewport) || affectOf(*node.op) == AffectKind::None) continue;
+        if (node.op->handsOnParts()) finders.push_back(n);
+    }
+    // And those finding first (a Part 4 of partsFrom auto) not before the target whose input is made
+    // by a node before the target reading the parts (viewing the Interpolate before one: it keeps
+    // to what that Part finds, as to a painted part); with an Output node, those reaching it.
+    auto upstreamOf = [this](NodeId n) {
+        std::set<NodeId> seen;
+        std::vector<NodeId> stack = nodeRecord(n).inputs;
+        while (!stack.empty()) {
+            const NodeId m = stack.back();
+            stack.pop_back();
+            if (m == kNoNode || !seen.insert(m).second) continue;
+            const Node& up = nodeRecord(m);
+            stack.insert(stack.end(), up.inputs.begin(), up.inputs.end());
+        }
+        return seen;
+    };
+    auto readsParts = [this](NodeId n) {
+        const std::vector<std::string> names = nodeRecord(n).op->externalInputs();
+        return std::find(names.begin(), names.end(), "parts") != names.end();
+    };
+    const std::set<NodeId> upstream(order.begin(), order.end());
+    {
+        const std::set<NodeId> live = nodesReachingOutput();
+        const std::set<NodeId> listed(finders.begin(), finders.end());
+        for (const NodeId n : nodeIds()) {
+            const Node& node = nodeRecord(n);
+            if (listed.count(n) || (!live.empty() && !live.count(n))) continue;
+            if (off(node, ctx.viewport) || affectOf(*node.op) == AffectKind::None || !node.op->findsFirst()) continue;
+            const std::set<NodeId> ahead = upstreamOf(n);
+            if (std::any_of(ahead.begin(), ahead.end(), [&](NodeId m) { return upstream.count(m) && readsParts(m); })) finders.push_back(n);
+        }
+    }
+    if (finders.empty()) return;
+    // Upstream first across the graph: each finds with what those before it found set already.
+    {
+        std::map<NodeId, std::size_t> rank;
+        for (const NodeId n : nodeIds()) {
+            for (const NodeId m : upstreamFirst(nodes_, n)) rank.emplace(m, rank.size());
+        }
+        std::stable_sort(finders.begin(), finders.end(), [&](NodeId a, NodeId b) { return rank[a] < rank[b]; });
+    }
+    auto first = [&](std::size_t k) { return nodeRecord(finders[k]).op->findsFirst(); };
+    // The nodes after each (making the target), and so each node's finders before it, upstream first.
+    // A finder finding first: every node before it too (from its input on, they blend across what it
+    // finds as firmly as its strength says, as across a painted part), it and the nodes after it.
+    std::map<NodeId, std::vector<NodeId>> after;
+    for (const NodeId n : order) {
+        for (const NodeId src : nodeRecord(n).inputs) {
+            if (src != kNoNode) after[src].push_back(n);
+        }
+    }
+    std::map<NodeId, std::set<std::size_t>> beforeFinder;  // the first finders after each node
+    std::vector<const SoftPart*> ownSoft(finders.size(), nullptr);  // and their strengths
+    std::map<NodeId, std::vector<std::size_t>> before;
+    for (std::size_t k = 0; k < finders.size(); ++k) {
+        std::vector<NodeId> stack = after[finders[k]];
+        if (first(k)) {
+            for (const auto& [id, soft] : keys.softs) {
+                if (id == finders[k] && soft.found) ownSoft[k] = &soft;
+            }
+            for (const NodeId n : upstreamOf(finders[k])) {
+                beforeFinder[n].insert(k);
+                if (upstream.count(n)) stack.push_back(n);
+            }
+        }
+        std::set<NodeId> seen;
+        while (!stack.empty()) {
+            const NodeId n = stack.back();
+            stack.pop_back();
+            if (!seen.insert(n).second) continue;
+            before[n].push_back(k);
+            stack.insert(stack.end(), after[n].begin(), after[n].end());
+        }
+    }
+    // The Part nodes softening painted parts after each node (as softenParts), by their place in keys.softs.
+    std::map<NodeId, std::set<std::size_t>> softAfter;
+    for (std::size_t i = 0; i < keys.softs.size(); ++i) {
+        if (keys.softs[i].second.found) continue;
+        std::vector<NodeId> stack = nodeRecord(keys.softs[i].first).inputs;
+        while (!stack.empty()) {
+            const NodeId n = stack.back();
+            stack.pop_back();
+            if (n == kNoNode || !softAfter[n].insert(i).second) continue;
+            const Node& up = nodeRecord(n);
+            stack.insert(stack.end(), up.inputs.begin(), up.inputs.end());
+        }
+    }
+    std::map<NodeId, std::size_t> finderOf;  // the first finders, by node
+    for (std::size_t k = 0; k < finders.size(); ++k) {
+        if (first(k)) finderOf[finders[k]] = k;
+    }
+
+    const PartsPtr base = valueAs<PartsPtr>(ctx.external("parts"));
+    const ExternalInputs::Entry* entry = ctx.externals ? ctx.externals->find("parts") : nullptr;
+    const std::uint64_t baseKey = entry ? entry->hash : 0;
+    const MeshPtr scalp = valueAs<MeshPtr>(ctx.external("scalp"));
+    std::vector<PartsPtr> found(finders.size());
+    std::vector<PartsPtr> opened(finders.size());  // a first finder's: what it opens (empty: none)
+    const std::map<NodeId, const ExternalInputs*> softenedOf = keys.externals;  // (softenParts')
+    std::map<std::uint64_t, PartsPtr> made;
+    std::map<std::tuple<std::vector<std::size_t>, std::set<std::size_t>, std::set<std::size_t>>, const ExternalInputs*> bySet;
+    for (std::size_t k = 0; k < finders.size(); ++k) {
+        const Node& finder = nodeRecord(finders[k]);
+        if (first(k)) {
+            // Found in what it takes as made before it keeps to them (with what the finders before
+            // it found set already), as it finds them on its own: where the hair splits. Kept by
+            // what it finds them in: the nodes before it made again without them only when that
+            // changes (else they keep their results made with them).
+            try {
+                const NodeId src = finder.inputs.empty() ? kNoNode : finder.inputs[0];
+                if (src != kNoNode && scalp) {
+                    const std::size_t output = finder.inputOutputs[0];
+                    std::uint64_t in = hashCombine(computeKey(src, ctx, keys), output);
+                    for (const char* param : {"splitAngle", "minPartLength", "smoothness"}) {
+                        if (finder.op->params().has(param)) in = hashParam(in, finder.op->params().get(param));
+                    }
+                    in = hashCombine(hashCombine(in, static_cast<std::uint64_t>(finder.op->nodeVersion())), scalp->contentHash());
+                    const auto was = foundFirst_.find(finders[k]);
+                    if (was != foundFirst_.end() && was->second.first == in) {
+                        found[k] = was->second.second;
+                    } else {
+                        const std::vector<Value> fed = evaluateWithKeys(src, ctx, keys, transient);
+                        const StrandsPtr strands = valueAs<StrandsPtr>(output < fed.size() ? fed[output] : Value{});
+                        if (strands) found[k] = finder.op->findParts(*strands, *scalp);
+                        foundFirst_[finders[k]] = {in, found[k]};
+                    }
+                }
+            } catch (const GraphError&) {  // (it says so again where the evaluation reaches it)
+            }
+            if (found[k] && found[k]->empty()) found[k] = nullptr;
+            if (scalp) opened[k] = found[k] ? found[k] : std::make_shared<const PartLines>(PartSet{}, *scalp);
+        } else {
+            // Evaluated first (what the nodes before it read set already): what it found, as it ran.
+            try {
+                evaluateWithKeys(finders[k], ctx, keys, transient);
+                found[k] = finder.found;
+            } catch (const GraphError&) {  // (it says so again where the evaluation reaches it)
+            }
+        }
+        // Every node it reaches reads what the finders up to it found (those after it set theirs
+        // again, so a finder after finds with these set).
+        for (const auto& [n, all] : before) {
+            if (std::find(all.begin(), all.end(), k) == all.end()) continue;
+            std::vector<std::size_t> ks;
+            for (const std::size_t f : all) {
+                if (f <= k) ks.push_back(f);
+            }
+            const auto softIt = softAfter.find(n);
+            const std::set<std::size_t> softs = softIt == softAfter.end() ? std::set<std::size_t>{} : softIt->second;
+            std::set<std::size_t> firmed;  // the first finders after it, softening what they found
+            if (const auto it = beforeFinder.find(n); it != beforeFinder.end()) {
+                for (const std::size_t f : ks) {
+                    if (it->second.count(f) && ownSoft[f]) firmed.insert(f);
+                }
+            }
+            const auto [it, added] = bySet.emplace(std::make_tuple(ks, softs, firmed), nullptr);
+            if (added) {
+                std::vector<PartsPtr> sets{base};
+                for (const std::size_t f : ks) {
+                    if (!found[f]) continue;
+                    sets.push_back(firmed.count(f) ? softenedParts(found[f], found[f]->contentHash(), {ownSoft[f]}, ctx, &made) : found[f]);
+                }
+                const PartsPtr joined = PartLines::joined(sets);
+                if (joined && joined != base) {
+                    const std::uint64_t joinedKey = hashCombine(hashCombine(baseKey, 0xF0D7u), joined->contentHash());
+                    std::vector<const SoftPart*> these;
+                    for (const std::size_t i : softs) these.push_back(&keys.softs[i].second);
+                    const PartsPtr parts = these.empty() ? joined : softenedParts(joined, joinedKey, these, ctx, &made);
+                    keys.softened.emplace_back();
+                    keys.softened.back().setParent(ctx.externals);
+                    keys.softened.back().set("parts", parts, these.empty() ? joinedKey : parts->contentHash());
+                    it->second = &keys.softened.back();
+                }
+            }
+            const auto own = finderOf.find(n);
+            const bool opens = own != finderOf.end() && own->second <= k && opened[own->second];
+            const ExternalInputs* to = it->second;
+            if (!to) {  // nothing found before it yet: the parts as softenParts gave them
+                const auto painted = softenedOf.find(n);
+                to = painted == softenedOf.end() ? nullptr : painted->second;
+            }
+            if (opens) {  // a first finder: what it found, to open
+                keys.softened.emplace_back();
+                keys.softened.back().setParent(to ? to : ctx.externals);
+                const PartsPtr& lines = opened[own->second];
+                keys.softened.back().set("foundParts", lines, hashCombine(0xF0D6u, lines->contentHash()));
+                to = &keys.softened.back();
+            }
+            const auto was = keys.externals.find(n);
+            if (to == (was == keys.externals.end() ? nullptr : was->second)) continue;
+            if (to) {
+                keys.externals[n] = to;
+            } else {
+                keys.externals.erase(n);
+            }
+            keys.full.erase(n);  // (keyed again with them)
+            keys.own.erase(n);
+            if (transient) transient->results.erase(n);  // (made again with them)
+        }
+    }
+    for (auto& [key, parts] : made) softParts_[key] = parts;
+}
+
+PartsPtr Graph::foundParts(NodeId output) const {
+    std::vector<PartsPtr> sets;
+    for (const NodeId n : upstreamFirst(nodes_, output)) {
+        const Node& node = nodeRecord(n);
+        if (!node.bypass && node.found) sets.push_back(node.found);
+    }
+    return PartLines::joined(sets);
+}
+
+bool Graph::handsOnParts(NodeId output) const {
+    for (const NodeId n : upstreamFirst(nodes_, output)) {
+        const Node& node = nodeRecord(n);
+        if (!node.bypass && affectOf(*node.op) != AffectKind::None && node.op->handsOnParts()) return true;
+    }
+    return false;
+}
+
+PartsPtr Graph::partsRead(NodeId id) const {
+    const auto it = nodes_.find(id);
+    return it == nodes_.end() ? nullptr : it->second.partsRead;
+}
+
 std::vector<Value> Graph::evaluateOutputs(NodeId id, const EvalContext& ctx) {
     // Strand resolution is the Resample node's: Scatter only places roots and grows them with the
     // most segments any Resample downstream of it asks for (8 without), whichever node is being
@@ -2287,6 +2620,7 @@ std::vector<Value> Graph::evaluateOutputs(NodeId id, const EvalContext& ctx) {
         softenParts(ctx, keys);
         // Params a Value input drives take its value (so they key the cache too).
         applyValueInputs(id, ctx, keys, nullptr, valuesSet);
+        handOnFoundParts(id, ctx, keys, nullptr);
         std::vector<Value> result = evaluateWithKeys(id, ctx, keys, nullptr);
         if (!ctx.keepPreviewCore) result = shownValues(id, std::move(result), true);
         // The nodes it reached (each keyed), for the cache limit's age; then the limit.
@@ -2330,6 +2664,7 @@ std::vector<Value> Graph::evaluateOutputs(NodeId id, const EvalContext& ctx) {
             stack.push_back(src);
         }
     }
+    handOnFoundParts(id, ctx, keys, &transient);
     std::vector<Value> result = evaluateWithKeys(id, ctx, keys, &transient);
     return ctx.keepPreviewCore ? result : shownValues(id, std::move(result), false);
 }

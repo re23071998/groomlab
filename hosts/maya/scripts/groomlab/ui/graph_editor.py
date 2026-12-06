@@ -36,7 +36,6 @@ description (the panel's top, the search) is its spec's.
 
 import json
 import math
-import os
 import sys
 
 from groomlab.base import no_undo
@@ -45,9 +44,7 @@ from groomlab.ui.qt import QtCore, QtGui, QtWidgets
 
 from groomlab import graph as gm
 from groomlab.ui import definitions, theme, widgets
-from groomlab.ui.messages import plain as plain_message
 from groomlab.ui.shortcuts import keys as shortcut_keys
-from groomlab.ui.widgets import shrinkable
 
 
 _SLIDER_PRESSED = [True]  # timeControl -pressed: newer Mayas only (Maya 2022 has no such flag)
@@ -457,6 +454,15 @@ def describe(op_type, catalog):
         return ""
 
 
+def quick_types(catalog):
+    """The bar's node buttons in order: the types whose spec has a "quick" place (node_catalog.h
+    quickNodeTypes, every host's row) that the plugin has."""
+    if catalog is None:
+        return []
+    specs = [catalog.spec(t) for t in catalog.types()]
+    return [s["type"] for s in sorted((s for s in specs if "quick" in s), key=lambda s: s["quick"])]
+
+
 def refresh_library(catalog):
     """The node library's compound nodes (groomlab.nodes) put in the catalog as Add Node entries
     ("node:<id>"), read afresh; a stamp of them (None when the library cannot be read)."""
@@ -645,6 +651,8 @@ class NodeItem(QtWidgets.QGraphicsItem):
         spec = model.node_spec(name)
         # Show Tubes on its header: a Braid's section tubes, a node giving guides the tubes they carry.
         self.tubes = model.braid_tubes_offered(name)
+        # ... an eye, Show Guides, on a node whose guides carry no tubes (a To Guides node's).
+        self.tubes_as_guides = bool(self.tubes) and model.braid_tubes_as_guides(name)
         # Show on Scalp on its header (issue #124): a Layers node's maps combined, on the scalp.
         self.scalp_view = model.scalp_view_offered(name)
         self.can_view = model.viewable(name)  # View Up to Here (the core's rule, every host's)
@@ -963,7 +971,7 @@ class NodeItem(QtWidgets.QGraphicsItem):
                         painter.setPen(QtGui.QPen(color, 1.2))
                         painter.setBrush(QtCore.Qt.NoBrush)
                     painter.drawRect(cell)
-            elif kind in ("focus", "scalpView"):  # an eye
+            elif kind in ("focus", "scalpView") or (kind == "braidTubes" and self.tubes_as_guides):  # an eye
                 path = QtGui.QPainterPath(c + QtCore.QPointF(-6.5, 0))
                 path.quadTo(c + QtCore.QPointF(0, -6), c + QtCore.QPointF(6.5, 0))
                 path.quadTo(c + QtCore.QPointF(0, 6), c + QtCore.QPointF(-6.5, 0))
@@ -1079,7 +1087,9 @@ class NodeItem(QtWidgets.QGraphicsItem):
                          "dots" % shortcut_keys("graph.view"),
                 "inputs": "Expand Inputs: show or hide all connectable parameter ports",
                 "clumpColors": "Clump Colors: color the strands by this node's clumps (its clumpChannel); again: as they were",
-                "braidTubes": ("Show Tubes: draws the braid's section tubes in the viewport" if self.op_type == "Braid" else
+                "braidTubes": ("Show Guides: draws the guides this node makes in the viewport, in its color"
+                               if self.tubes_as_guides else
+                               "Show Tubes: draws the braid's section tubes in the viewport" if self.op_type == "Braid" else
                                "Show Tubes: draws the tubes of the guides this node gives in the viewport"),
                 "scalpView": ("Show on Scalp: the scalp shows this node's maps combined, and stays on it while "
                               "you pick and paint other maps; again: off"),
@@ -3213,6 +3223,16 @@ class GraphEditor(QtWidgets.QWidget):
         popup("Presets  ▾", self.preset_menu,
               "Start from a look (hair, fur, feathers), a technique to learn from (blending, layers, maps, "
               "motion...), save this graph as a preset, or copy and paste the whole graph as text to share it")
+        # The node buttons (node_catalog.h quickNodeTypes, every host's): each type's glyph in its
+        # category's color, a click adding it as Add Node does. Made once the catalog is here.
+        self.quick_bar = QtWidgets.QWidget()
+        self.quick_bar.setObjectName("graphQuickNodes")
+        quick_row = QtWidgets.QHBoxLayout(self.quick_bar)
+        quick_row.setContentsMargins(theme.px(4), 0, theme.px(4), 0)
+        quick_row.setSpacing(0)
+        self.quick_buttons = []
+        toolbar.addWidget(self.quick_bar)
+        self.fill_quick_nodes()
         # The wire style and the Align buttons: in the ⋯ menu (graph_ui.json's editMenu has both), not
         # on the bar (the Simple layout: Groom, Pin, Add Node, Presets, ⋯). Made and kept here, hidden:
         # scripts and the menu's checks read them.
@@ -3382,6 +3402,7 @@ class GraphEditor(QtWidgets.QWidget):
         for button in self.findChildren(QtWidgets.QToolButton):
             if getattr(button, "glyph", None):
                 button.setIcon(widgets.glyph(button.glyph))
+        self.fill_quick_nodes()  # in the theme's category colors
         self.scene.setBackgroundBrush(CANVAS)
         if self.model is not None:
             self.rebuild()  # links take their colors when made
@@ -3861,6 +3882,8 @@ class GraphEditor(QtWidgets.QWidget):
         self.catalog = self.catalog or gm.OperatorCatalog.from_maya()
         if getattr(self.add_menu, "filled_from", None) is not self.catalog:
             self.fill_add_menu(self.add_menu)
+        if getattr(self.quick_bar, "filled_from", None) is not self.catalog:
+            self.fill_quick_nodes()
         self.scope = []  # another groom: its whole graph
         self.model = load_model(groom, self.catalog)
         self._watch_graph()
@@ -4199,7 +4222,8 @@ class GraphEditor(QtWidgets.QWidget):
             self.report(str(e))
             return
         self._set_braid_tubes(shown)
-        self.report("%s's tubes %s" % (name, "shown" if self.braid_tubes_shown(name) else "hidden"))
+        what = "guides" if self.model.braid_tubes_as_guides(name) else "tubes"
+        self.report("%s's %s %s" % (name, what, "shown" if self.braid_tubes_shown(name) else "hidden"))
 
     def set_bypass(self, names, on):
         for name in names:
@@ -4617,13 +4641,6 @@ class GraphEditor(QtWidgets.QWidget):
             with groomlab.undo_chunk(label):
                 text = self.model.save_layout(self.groom)
         self._layout_text = text if text != before else None
-
-    def layout_nodes(self):
-        self.model.auto_layout()
-        self.rebuild()
-        self.view.frame_all()
-        if self.groom:
-            self._save_layout("tidy layout")
 
     # -- Arranging by hand, portals, pass-through, compounds (the core's: graph_arrange.h,
     # graph_portals.h, graph_edit.h; the app's too) ----------------------------------------------
@@ -5474,6 +5491,30 @@ class GraphEditor(QtWidgets.QWidget):
         definition = nodes.next_version(self.model.param(name, "definition") or {})
         return self.save_script_node(name, definition)
 
+    def fill_quick_nodes(self):
+        """(Re)make the bar's node buttons from the catalog (quick_types), each named
+        "graphQuick_<Type>" with its type as the "nodeType" property: a click adds it as the bar's Add
+        Node menu does (after the selected node, else in the middle of the view)."""
+        layout = self.quick_bar.layout()
+        for button in self.quick_buttons:
+            layout.removeWidget(button)
+            button.deleteLater()
+        self.quick_buttons = []
+        self.quick_bar.filled_from = self.catalog
+        for op_type in quick_types(self.catalog):
+            button = QtWidgets.QToolButton(self.quick_bar)
+            button.setObjectName("graphQuick_" + op_type)
+            button.setProperty("nodeType", op_type)
+            button.setIcon(widgets.node_glyph(op_type, CATEGORY_COLORS.get(category_of(op_type, self.catalog), MUTED).name()))
+            button.setIconSize(QtCore.QSize(theme.px(18), theme.px(18)))
+            button.setAutoRaise(True)
+            description = describe(op_type, self.catalog)
+            label = label_of(op_type, self.catalog)
+            button.setToolTip("Add %s: %s" % (label, description) if description else "Add " + label)
+            button.clicked.connect(lambda _=False, t=op_type: self.add_node(t))
+            layout.addWidget(button)
+            self.quick_buttons.append(button)
+
     def add_node(self, op_type, at=None, wire=None, params=None, name=None, on_link=None):
         """Add a node at `at` (a scene point; the view's center by default); with one node selected
         and `wire` (by default: no `at`), wire the new one after it (placed after it unless `at`).
@@ -5621,7 +5662,7 @@ class GraphEditor(QtWidgets.QWidget):
         input) is a link being moved: removed in the same step."""
         try:
             if detach and detach != (dst, input_name):
-                self.model.disconnect(*detach)
+                self.model.disconnect(*detach, by_hand=True)
             # (by hand: a Value node no link leaves takes the param's kind, GraphEdit.connect_by_hand)
             self.model.connect(src, dst, input_name, output=output, by_hand=True)
         except gm.GraphError as e:
@@ -5665,7 +5706,7 @@ class GraphEditor(QtWidgets.QWidget):
         self.changed()
 
     def unlink(self, dst, input_name):
-        self.model.disconnect(dst, input_name)
+        self.model.disconnect(dst, input_name, by_hand=True)
         self.rebuild()
         self.changed()
 
@@ -5673,7 +5714,7 @@ class GraphEditor(QtWidgets.QWidget):
         """Disconnects the links (src, output, dst, input) an Alt+Shift drag crossed: one edit, as
         Delete on them would be (one undo step once applied)."""
         for _src, _output, dst, input_name in links:
-            self.model.disconnect(dst, input_name)
+            self.model.disconnect(dst, input_name, by_hand=True)
         self.rebuild()
         self.changed()
         if not self.model.validate():
@@ -5795,7 +5836,7 @@ class GraphEditor(QtWidgets.QWidget):
                 self.rebuild()
                 return
         for e in edges:
-            self.model.disconnect(e.dst_item.name, e.input_name)
+            self.model.disconnect(e.dst_item.name, e.input_name, by_hand=True)
         for name in nodes:
             self.model.remove_node(name, keep_flow=True)  # the flow passes through (issue #80)
         for data in backdrops:

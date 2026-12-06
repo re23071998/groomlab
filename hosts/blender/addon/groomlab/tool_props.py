@@ -690,7 +690,8 @@ class GroomLabTools(bpy.types.PropertyGroup):
                              description=defs.get("choices/paintMode")["tip"])
     paint_whole_faces: BoolProperty(name="Whole Faces", default=False, update=_push(),
                                     description="The brush fills the scalp's faces under it all the way, no falloff: "
-                                                "masks by face (a vertex or texture map; Shift+drag still smooths)")
+                                                "masks by face (on a guide map, Whole guides: each guide it reaches, "
+                                                "root to tip; Shift+drag still smooths)")
     paint_color: FloatVectorProperty(name="Color", size=4, default=(1.0, 1.0, 1.0, 1.0), min=0.0, max=1.0,
                                      subtype="COLOR_GAMMA", update=_push(),
                                      description="The color the Paint brush paints on a color map (Ctrl: its inverse)")
@@ -922,6 +923,9 @@ class GroomLabTools(bpy.types.PropertyGroup):
     full_density: BoolProperty(name="Full density", default=True,
                                description="Keep every strand of the preview up while a stroke is live, instead of a "
                                            "lighter share of them (slower on heavy grooms, but nothing pops)")
+    sculpt_segments: IntProperty(name="Strand points", default=32, min=0, soft_max=64, max=1024,
+                                 description="The most segments each strand carries while a stroke is live, so dabs "
+                                             "evaluate faster (every point comes back when it ends; 0: all of them)")
 
     @property
     def flow_sink(self):
@@ -945,6 +949,10 @@ class GroomLabGroomDisplay(bpy.types.PropertyGroup):
                              description=defs.tip("cards.show"))
     card_textures: BoolProperty(name=defs.label("cards.textures"), default=True, update=_cards_view,
                                 description=defs.tip("cards.textures"))
+    # Coverage error (Maya's displayCardCoverage, the app's Coverage; card_coverage.h): each card in
+    # its error's color, the numbers under the Cards node's actions.
+    card_coverage: BoolProperty(name=defs.label("cards.coverage"), default=False, update=_cards_view,
+                                description=defs.tip("cards.coverage"))
     scalp_bake: StringProperty(subtype="FILE_PATH",  # <folder>/<name>_ of the last Bake Scalp: the hair cap's maps
                                description="The prefix of the groom's last scalp bake (<prefix>ScalpColor.tga, "
                                            "<prefix>ScalpCoverage.tga)")

@@ -1075,6 +1075,10 @@ TEST_P(Golden, MappedParamsAreReadPerStrand) {
         "CurlCoil.radius",
         // No braided strands to resample.
         "Resample.braidSegments", "Resample.braidMinSegments", "Resample.braidMaxAngle",
+        // Switchbacks and skips are a helix's or coil's; skips start past a strand's first turn, and these
+        // curls (the default frequency) turn under twice along the strands.
+        "CurlWave.switchbacks", "CurlWave.skips", "CurlZigzag.switchbacks", "CurlZigzag.skips", "Curl.skips", "CurlFlat.skips",
+        "CurlClumps.skips",
         // Points added (a zigzag's corners, a coil's turns, subdivisions): no mix of what came in.
         "CurlZigzag.affect", "CurlCoil.affect",
         // Length's set length with mode keep; its keep with mode set.
@@ -1097,8 +1101,10 @@ TEST_P(Golden, MappedParamsAreReadPerStrand) {
         "ExpressionClump.strengthRandom",
         // A comb's 180 degrees turns every strand onto the direction at any random share of them.
         "BendComb.randomness",
-        // Repelled points are pushed, not pulled into a lock or a ribbon.
-        "ClumpRepel.volumize", "ClumpRepel.flatness",
+        // Repelled points are pushed, not pulled into a lock or a ribbon, nor laid past a center's tip.
+        "ClumpRepel.volumize", "ClumpRepel.flatness", "ClumpRepel.tipContinuity",
+        // Its strength fed by a port: no strand pulled past a center's tip here.
+        "ExpressionClump.tipContinuity",
         // Every strand's partner candidates lie within the radius at these roots' spacing
         // (TangleRadius's is tighter).
         "Tangle.radius",

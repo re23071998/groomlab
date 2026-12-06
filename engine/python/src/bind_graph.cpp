@@ -445,16 +445,33 @@ void bindGraph(py::module_& m) {
                  PartsPtr lines;
                  {
                      py::gil_scoped_release release;
-                     const StrandsPtr in = valueAs<StrandsPtr>(g.evaluateOutput(src, output, c));
+                     const Value fed = g.evaluateOutput(src, output, c);
+                     StrandsPtr in = valueAs<StrandsPtr>(fed);
+                     if (const GuidesPtr guides = valueAs<GuidesPtr>(fed)) {  // (on the guides: as it takes them)
+                         auto strands = std::make_shared<StrandSet>();
+                         for (const Guide& guide : guides->guides()) strands->addStrand(guide.id, guide.points, {}, guide.root);
+                         in = strands;
+                     }
                      const MeshPtr scalp = valueAs<MeshPtr>(c.external("scalp"));
-                     if (in && scalp) lines = partLinesFor(g.node(id).params(), *in, *scalp, valueAs<PartsPtr>(c.external("parts")));
+                     PartsPtr painted = valueAs<PartsPtr>(c.external("parts"));
+                     if (g.node(id).params().getString("partsFrom") != "auto" && g.handsOnParts(src)) {
+                         g.evaluate(id, c);  // (the parts found before it too: those it read)
+                         painted = g.partsRead(id);
+                     }
+                     if (g.node(id).findsFirst()) {  // (Part 4 auto: found by the graph, as it opens them)
+                         g.evaluate(id, c);
+                         lines = g.node(id).partsFound();
+                     } else if (in && scalp) {
+                         lines = partLinesFor(g.node(id).params(), *in, *scalp, painted, g.node(id).nodeVersion());
+                     }
                  }
                  if (!lines) return py::none();
                  return py::cast(std::const_pointer_cast<PartLines>(lines));
              },
              py::arg("id"), py::arg("ctx") = nullptr,
              "The parts a Part node opens (PartLines, None without any): with partsFrom auto the ones found in "
-             "the strands it takes, else the groom's painted ones. For drawing a selected Part's parts.")
+             "the strands (or guides) it takes, else the groom's painted ones with those auto Part nodes before "
+             "it found. For drawing a selected Part's parts.")
         .def("braid_tubes",
              [](Graph& g, NodeId id, const PyEvalContext* ctx, int around) {
                  BraidTubes tubes;
@@ -665,6 +682,11 @@ void bindGraph(py::module_& m) {
         py::arg("params_json"),
         "The Node panel's section of each param of a spec's params (param_conditions.h, every host's): "
         "'Advanced', its group when there are two groups or more, else ''.");
+    m.def(
+        "param_in_version", [](py::handle spec, int nodeVersion) { return paramInVersion(nlohmann::json::parse(jsonText(spec)), nodeVersion); },
+        py::arg("spec"), py::arg("node_version"),
+        "Whether a node at `node_version` has the param of `spec` (a param's spec, a dict or JSON text): not one a later "
+        "version added, nor one its version retired (param_conditions.h, every host's).");
     m.def("param_label", &paramLabel, py::arg("name"),
           "A param's display label, every host's (node_catalog.h): \"guideRadius\" -> \"Guide radius\", \"rootUV\" -> \"Root UV\".");
     m.def(
@@ -695,6 +717,18 @@ void bindGraph(py::module_& m) {
         py::arg("text"), py::arg("words"),
         "The Add Node search's rank of an entry ({name, label, keywords, params, about, details}, lower case), "
         "None for no match (node_catalog.h nodeSearchRank, every host's).");
+    m.def(
+        "find_command_shown",
+        [](const std::string& query, const std::vector<std::tuple<std::string, std::string, bool>>& entries) {
+            std::vector<CommandEntry> all;
+            all.reserve(entries.size());
+            for (const auto& [label, detail, brush] : entries) all.push_back({label, detail, brush});
+            return findCommandShown(query, all);
+        },
+        py::arg("query"), py::arg("entries"),
+        "Find Command's list for `query`: the indices of `entries` ((label, detail, is_brush) each) it shows, best "
+        "first (node_catalog.h findCommandShown, every host's).");
+    m.attr("COMMANDS_SHOWN") = kCommandsShown;  // the most find_command_shown lists
     m.def(
         "node_search_words",
         [](const std::string& specJson) {
@@ -871,11 +905,6 @@ void bindGraph(py::module_& m) {
               return alignBoxes(boxesOf(boxes), mode, gap);
           },
           py::arg("boxes"), py::arg("mode"), py::arg("gap") = 40.0, "{name: (x, y)}: each box's top-left aligned (graph_arrange.h).");
-    m.def("arrange_selection",
-          [boxesOf](const GraphEdit& edit, const std::vector<std::tuple<std::string, double, double, double, double>>& boxes, double column,
-                    double row) { return arrangeSelection(edit, boxesOf(boxes), column, row); },
-          py::arg("edit"), py::arg("boxes"), py::arg("column"), py::arg("row"),
-          "Tidy Selection: {name: (x, y)} for the selected nodes laid out where they were.");
     m.def("clear_backdrop_title",
           [boxesOf](const std::string& graphJson, int index, const std::vector<std::tuple<std::string, double, double, double, double>>& boxes,
                     double margin) { return clearBackdropTitle(nlohmann::json::parse(graphJson), index, boxesOf(boxes), margin).dump(); },
@@ -1244,9 +1273,12 @@ void bindGraph(py::module_& m) {
         .def("connect", &GraphEdit::connect, py::arg("src"), py::arg("dst"), py::arg("input"), py::arg("output") = std::string())
         .def("connect_by_hand", &GraphEdit::connectByHand, py::arg("src"), py::arg("dst"), py::arg("input"),
              py::arg("output") = std::string(),
-             "A link the user drew: connect, then the node set to use it (a Clump of centersFrom pick fed centers: "
-             "inputPoints). True when a param changed.")
+             "A link the user drew: connect, then the node set to use it (a Clump fed curves: "
+             "clumpBy centers). True when a param changed.")
         .def("disconnect", &GraphEdit::disconnect, py::arg("dst"), py::arg("input"))
+        .def("disconnect_by_hand", &GraphEdit::disconnectByHand, py::arg("dst"), py::arg("input"),
+             "A link the user took away: disconnect, then a Clump left clumping by centers with none linked "
+             "picks its own again (clumpBy count). False when nothing fed the input.")
         .def(
             "detach",
             [](GraphEdit& e, const std::string& name, double drop) {
@@ -1300,6 +1332,9 @@ void bindGraph(py::module_& m) {
              "Show on Scalp: whether the node has the eye (a Layers or ColorLayers node).")
         .def("braid_tubes_offered", &GraphEdit::braidTubesOffered, py::arg("node"),
              "Show Tubes: whether the node has the button (a Braid node).")
+        .def("braid_tubes_as_guides", &GraphEdit::braidTubesAsGuides, py::arg("node"),
+             "Show Guides: whether the node's Show Tubes button draws its guides as guides (an eye: guides made "
+             "from strands, a To Guides node's, which carry no tubes).")
         .def("braid_tubes_shown", &GraphEdit::braidTubesShown, py::arg("node"), py::arg("shown"),
              "Whether the node's Show Tubes is lit: a Braid node named in `shown` (names, one a line).")
         .def("braid_tubes_toggled", &GraphEdit::braidTubesToggled, py::arg("node"), py::arg("shown"),
@@ -1558,7 +1593,6 @@ void bindGraph(py::module_& m) {
           "An id for a new node: author.label as lowercase words joined by _.");
     m.def("node_user_dir", &nodeUserDir, "The user's node folder (GROOMLAB_USER_NODES, else Documents/GroomLab/nodes).");
     m.def("set_shipped_node_dir", &setShippedNodeDir, py::arg("dir"), "The folder of nodes shipped with this host.");
-    m.def("shipped_node_dir", &shippedNodeDir);
     m.def("refresh_node_library", &refreshNodeLibrary, "Reads the node folders again at the next look.");
     m.def("node_search_dirs", &nodeSearchDirs, "GROOMLAB_NODE_PATH's folders, the user's folder, the shipped folder.");
     m.def("library_nodes", [] { return jsonLoads(libraryNodesJson()); },
@@ -1599,8 +1633,6 @@ void bindGraph(py::module_& m) {
           "The functions a script has beyond an expression's: [{'name', 'arguments', 'about'}].");
     m.attr("SCRIPT_STEP_BUDGET") = kScriptStepBudget;
 
-    m.def("starter_look_given", &starterLookGiven, py::arg("graph_json"), py::arg("look_types"),
-          "The first-groom card's look step (presets.h): a look node beyond the default graph's own.");
     m.def("with_script_definition", &withScriptDefinition, py::arg("graph_json"), py::arg("node"), py::arg("definition_json"),
           "The graph with script node `node` given an edited definition (node_library.h: every host's Edit Script); "
           "ValueError listing what does not check.");

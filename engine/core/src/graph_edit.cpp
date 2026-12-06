@@ -162,11 +162,48 @@ void completeNode(json& node, int depth = 0) {
     }
 }
 
+// A Clump raised to version 4: its centersFrom (retired) in the new terms, so the node shows what it
+// does: the centers input taken (inputPoints, inputCurves) as clumpBy centers, clumping inside an
+// upstream Clump's (upstreamClump, upstreamClumpCurves) as within its upstreamChannel.
+void upgradeClumpChoices(json& params) {
+    const auto from = params.find("centersFrom");
+    if (from == params.end() || !from->is_string()) return;
+    const std::string was = from->get<std::string>();
+    const auto channel = params.find("upstreamChannel");
+    const std::string upstream = channel != params.end() && channel->is_string() ? channel->get<std::string>() : std::string("clumpId");
+    if (was == "inputPoints" || was == "inputCurves" || was == "upstreamClumpCurves") params["clumpBy"] = "centers";
+    if (was == "upstreamClump" || was == "upstreamClumpCurves") params["within"] = upstream;
+    params["centersFrom"] = "pick";  // (retired: back at its default, upstreamChannel too)
+    params.erase("upstreamChannel");
+}
+
+// A Noise raised from before version 3 keeps its look (issue 164). Its params are written first as
+// it was saved (completeNode at its own version: two octaves before version 2, keepLength off) and
+// keep those values: octaves and keepLength mean what they meant, only new nodes' defaults changed.
+// In strand space (clump too) its frequency was waves per strand, each strand `frequency` waves
+// whatever its length; from version 3 it is waves per scene unit unless frequencyPer is strand:
+// set so, the number stays and every strand keeps its waves. (One number per unit cannot keep it:
+// a groom's strands are not one length.) The noise and profile read along the strand by arc length
+// from version 3 (by point index before): the same on evenly spaced points. World space was per
+// unit already.
+void upgradeNoiseParams(json& node, const json& spec) {
+    completeNode(node);  // (the node's version still the one it was saved with)
+    json& params = node["params"];
+    if (storedVersion(node, spec) >= 3 || params.value("coherence", std::string("strand")) == "world") return;
+    params["frequencyPer"] = "strand";
+}
+
 // Raises a node saved with an older behaviour to its operator's newest. False when it has it already.
 bool upgradeNodeJson(json& node, const json& spec) {
     const int newest = spec.value("version", 1);
     const int stored = storedVersion(node, spec);
     if (stored >= newest) return false;
+    if (node.value("type", std::string()) == op::kNoise) {
+        upgradeNoiseParams(node, spec);
+        node["version"] = newest;
+        completeNode(node);  // params the newer version added
+        return true;
+    }
     // A param whose default changed since, still at the former one, takes the new default (as a
     // new node has it); one set to anything else stays.
     if (node.contains("params") && node["params"].is_object()) {
@@ -177,21 +214,40 @@ bool upgradeNodeJson(json& node, const json& spec) {
             if (!former.is_object() || stored >= former.value("since", 0) || !params.contains(name)) continue;
             if (params[name] == former.at("value")) params[name] = p.value("default", json());
         }
+        if (node.value("type", std::string()) == op::kClump && stored < 4 && newest >= 4) upgradeClumpChoices(params);
     }
     node["version"] = newest;
     completeNode(node);  // params the newer version added
     return true;
 }
 
-// The outdated nodes of a node list and of the compounds in it, each a path from the list ("clump",
-// "locks/clump"), raised to their newest with `upgrade`.
-void eachOutdated(json& nodes, bool upgrade, std::vector<std::string>& found, const std::string& path = {}, int depth = 0) {
-    for (json& n : nodes) {
+// Whether node `node` of `graph` (a graph's JSON) keeps its older version, there being no newer one
+// it can be where it is: a Part before version 4 fed guides (on the guides, before an Interpolate:
+// a Part 4 takes strands only, issue 168).
+bool heldBack(const json& graph, const json& node) {
+    if (node.value("type", std::string()) != op::kPart || storedVersion(node, operatorSpec(op::kPart)) >= 4) return false;
+    try {
+        const GraphDocument doc = loadGraphJson(graph.dump());
+        const NodeId id = doc.nodesByName.at(node.value("name", std::string()));
+        NodeId source = 0;
+        std::size_t output = 0;
+        return doc.graph.inputSource(id, 0, &source, &output) && doc.graph.outputType(source, output) == PortType::Guides;
+    } catch (const std::exception&) {  // (a graph that does not load: loading says why)
+        return false;
+    }
+}
+
+// The outdated nodes of a graph's node list and of the compounds in it, each a path from the list
+// ("clump", "locks/clump"), raised to their newest with `upgrade` (heldBack ones are not outdated).
+void eachOutdated(json& graph, bool upgrade, std::vector<std::string>& found, const std::string& path = {}, int depth = 0) {
+    if (!graph.contains("nodes") || !graph["nodes"].is_array()) return;
+    const json before = graph;  // (heldBack reads the graph as it was)
+    for (json& n : graph["nodes"]) {
         if (!n.is_object()) continue;
         const auto it = catalog().find(n.value("type", std::string()));
         if (it == catalog().end()) continue;  // unknown: loading reports it
         const std::string name = path + n.value("name", std::string());
-        if (storedVersion(n, it->second) < it->second.value("version", 1)) {
+        if (storedVersion(n, it->second) < it->second.value("version", 1) && !heldBack(before, n)) {
             if (upgrade) upgradeNodeJson(n, it->second);
             found.push_back(name);
         }
@@ -200,9 +256,9 @@ void eachOutdated(json& nodes, bool upgrade, std::vector<std::string>& found, co
         if (!d.contains("graph") || !d["graph"].is_object()) continue;
         json& inner = d["graph"];
         if (!inner.contains("nodes") || !inner["nodes"].is_array()) continue;
-        const std::size_t before = found.size();
-        eachOutdated(inner["nodes"], upgrade, found, name + "/", depth + 1);
-        if (!upgrade || found.size() == before) continue;
+        const std::size_t count = found.size();
+        eachOutdated(inner, upgrade, found, name + "/", depth + 1);
+        if (!upgrade || found.size() == count) continue;
         json& definition = n["params"]["definition"];
         definition = definition.is_string() ? json(d.dump()) : d;
     }
@@ -236,6 +292,21 @@ json specOfNode(const json& node) {
     spec["nodeVersion"] = stored;
     spec["outdated"] = stored < spec.value("version", 1);
     if (!spec.contains("outputs")) spec["outputs"] = json::array({spec["output"]});
+    if (spec["outdated"].get<bool>()) {  // its ports as its version has them (a Part 3 takes guides too)
+        if (auto op = OperatorRegistry::instance().create(type)) {
+            op->setNodeVersion(stored);
+            auto retype = [](json& ports, const std::vector<PortSpec>& own) {
+                for (json& port : ports) {
+                    for (const PortSpec& p : own) {
+                        if (port.value("name", std::string()) == p.name) port["type"] = portTypeName(p.type);
+                    }
+                }
+            };
+            retype(spec["inputs"], op->inputs());
+            retype(spec["outputs"], op->outputs());
+            if (spec.contains("output") && !spec["outputs"].empty()) spec["output"] = spec["outputs"][0];
+        }
+    }
     const json params = node.value("params", json::object());
     // A Value output of a kind no spec can say (any): an Input's, a compound's.
     auto anyValue = [](json& port) {
@@ -456,7 +527,11 @@ struct GraphEdit::Impl {
         return *n;
     }
 
-    json spec(const std::string& name) const { return specOfNode(node(name)); }
+    json spec(const std::string& name) const {
+        json s = specOfNode(node(name));
+        if (s.value("outdated", false) && heldBack(graph, node(name))) s["outdated"] = false;  // (nothing newer it can be)
+        return s;
+    }
 
     json inputSpec(const std::string& name, const std::string& input) const {
         const json s = spec(name);
@@ -584,7 +659,11 @@ struct GraphEdit::Impl {
 
 GraphEdit::GraphEdit(const std::string& graphJson) : impl_(std::make_unique<Impl>()) {
     const bool blank = graphJson.find_first_not_of(" \t\r\n") == std::string::npos;
-    impl_->graph = json::parse(blank ? std::string("{}") : graphJson, nullptr, false);
+    // A graph saved before a node type or a param was renamed, read under the new names first
+    // (renameRetiredNodeTypes, as parse() reads it): completeParams would otherwise write the new
+    // param at its default beside the old one, and the new name wins when the graph loads again
+    // (a Braid's tightness 1.49 lost to frequency 1.0 in a .groom written again).
+    impl_->graph = json::parse(blank ? std::string("{}") : renameRetiredNodeTypes(graphJson), nullptr, false);
     if (impl_->graph.is_discarded() || !impl_->graph.is_object()) throw GraphError("the graph is not a JSON object");
     // A library node by its type ("node:<id>", a graph written by hand): the Compound it stands for.
     const auto nodes = impl_->graph.find("nodes");
@@ -860,8 +939,10 @@ void GraphEdit::moveLayer(const std::string& node, int from, int to) {
 
 bool GraphEdit::upgradeNode(const std::string& name) {
     impl_->node(name);
+    const nlohmann::json graph = impl_->graph;
     for (nlohmann::json& n : impl_->nodes()) {
         if (!n.is_object() || n.value("name", std::string()) != name) continue;
+        if (heldBack(graph, n)) return false;
         return upgradeNodeJson(n, operatorSpec(n.value("type", std::string())));
     }
     return false;
@@ -869,14 +950,15 @@ bool GraphEdit::upgradeNode(const std::string& name) {
 
 std::vector<std::string> GraphEdit::outdatedNodes() const {
     std::vector<std::string> found;
-    nlohmann::json nodes = impl_->nodes();
-    eachOutdated(nodes, false, found);
+    nlohmann::json graph = impl_->graph;
+    eachOutdated(graph, false, found);
     return found;
 }
 
 std::vector<std::string> GraphEdit::upgradeNodes() {
     std::vector<std::string> found;
-    eachOutdated(impl_->nodes(), true, found);
+    impl_->nodes();  // (a graph without a node list gets an empty one)
+    eachOutdated(impl_->graph, true, found);
     return found;
 }
 
@@ -1061,11 +1143,8 @@ bool GraphEdit::connectByHand(const std::string& src, const std::string& dst, co
     }
     impl_->connect(src, dst, input, output);
     if (input == "strands" && nodeType(dst) == op::kClump) return adoptUpstreamClump(dst);
-    // A Clump picking its own centers takes the centers linked to it (its centersFrom: inputPoints;
-    // guides, through any curve nodes after them, inputCurves: each clump along its guide); a Cards
-    // node following the strands, the guides linked to it (its cardsFrom: guides). Guides are a
-    // Guides node's, an ImportCurves', or as a GuideCache or Simulate node moves them (a simulated
-    // guide is a clump's curve as much as a groomed one).
+    // A Cards node following the strands takes the guides linked to it (its cardsFrom: guides).
+    // Guides are a Guides node's, an ImportCurves', or as a GuideCache or Simulate node moves them.
     auto fromGuidesNode = [&] {
         std::string at = src;
         std::set<std::string> seen;
@@ -1085,54 +1164,92 @@ bool GraphEdit::connectByHand(const std::string& src, const std::string& dst, co
         }
         return false;
     };
-    // A Clump linked to a Clump's centers (issue #115): the smaller clumps inside its clumps
-    // (upstreamClump), reading the clump numbers it writes; this one's own written under another
-    // name when it would take that one's (subClumpId).
-    if (input == "centers" && nodeType(dst) == op::kClump && nodeType(src) == op::kClump) {
-        std::string upChannel = "clumpId";
-        for (const json& n : impl_->nodes()) {
-            if (n.is_object() && n.value("name", std::string()) == src && n.contains("params") && n["params"].is_object()) {
-                const auto it = n["params"].find("clumpChannel");
-                if (it != n["params"].end() && it->is_string()) upChannel = it->get<std::string>();
-            }
-        }
-        const std::string before = toJson();  // (who reads its clumps, before it writes them as subClumpId)
+    // Centers linked to a Clump (a choice the user made stays). Version 4:
+    // - the hair as a Clump made it (that Clump, or a chain on its strands: a Noise on them, issue
+    //   #115): it keeps picking, within that Clump's clumps (its clumpChannel; this one's own then
+    //   written as subClumpId), each clump along the linked curve nearest: smaller clumps inside
+    //   the big ones, as many as asked, shaped by what was linked;
+    // - any other curves (guides, a Scatter and Interpolate, a Noise on them): clumpBy centers, one
+    //   clump along each; a Scatter straight in (its stubs) that feeds nothing else gets length 0,
+    //   points that only place the clumps, each following the hair there.
+    // Saved before: centersFrom upstreamClump (a Clump linked), upstreamClumpCurves (curves to an
+    // upstreamClump one), inputCurves (guides), inputPoints (anything else), from pick.
+    if (input == "centers" && nodeType(dst) == op::kClump) {
+        json* node = nullptr;
         for (json& n : impl_->nodes()) {
-            if (!n.is_object() || n.value("name", std::string()) != dst) continue;
-            json& params = n["params"];
-            if (!params.is_object()) params = json::object();
-            const auto it = params.find("centersFrom");
-            if (it != params.end() && !(it->is_string() && it->get<std::string>() == "pick")) return false;
-            params["centersFrom"] = "upstreamClump";
-            params["upstreamChannel"] = upChannel;
-            const auto own = params.find("clumpChannel");
-            const std::string ownChannel = own != params.end() && own->is_string() ? own->get<std::string>() : std::string("clumpId");
+            if (n.is_object() && n.value("name", std::string()) == dst) node = &n;
+        }
+        if (!node) return false;
+        if (!node->contains("params") || !(*node)["params"].is_object()) (*node)["params"] = json::object();
+        json& params = (*node)["params"];
+        const bool modern = storedVersion(*node, impl_->spec(dst)) >= 4;
+        auto text = [&](const char* name, const char* fallback) {
+            const auto it = params.find(name);
+            return it != params.end() && it->is_string() ? it->get<std::string>() : std::string(fallback);
+        };
+        const std::string from = text("centersFrom", "pick");
+        if (!modern && from == "upstreamClump" && nodeType(src) != op::kClump) {
+            params["centersFrom"] = "upstreamClumpCurves";
+            return true;
+        }
+        if (from != "pick") return false;
+        std::string clump = src;  // the nearest Clump up the linked chain (along each node's first input)
+        std::set<std::string> seen{dst};
+        while (modern && !clump.empty() && seen.insert(clump).second && nodeType(clump) != op::kClump) {
+            const json spec = impl_->spec(clump);
+            const json ports = spec.is_object() ? spec.value("inputs", json::array()) : json::array();
+            clump = ports.empty() ? std::string() : impl_->sourceOf(clump, ports[0].value("name", std::string()));
+        }
+        if (!clump.empty() && nodeType(clump) == op::kClump) {
+            if (modern && (!text("within", "").empty() || text("clumpBy", "count") == "centers")) return false;
+            std::string upChannel = "clumpId";
+            for (const json& n : impl_->nodes()) {
+                if (n.is_object() && n.value("name", std::string()) == clump && n.contains("params") && n["params"].is_object()) {
+                    const auto it = n["params"].find("clumpChannel");
+                    if (it != n["params"].end() && it->is_string()) upChannel = it->get<std::string>();
+                }
+            }
+            if (modern && upChannel.empty()) return false;  // (that Clump numbers none)
+            const std::string ownChannel = text("clumpChannel", "clumpId");
+            const auto readers = ownChannel == upChannel ? channelReaders(toJson(), dst, ownChannel)
+                                                         : std::vector<std::pair<std::string, std::string>>();
+            if (modern) {
+                params["within"] = upChannel;
+            } else {
+                params["centersFrom"] = "upstreamClump";
+                params["upstreamChannel"] = upChannel;
+            }
             if (!upChannel.empty() && ownChannel == upChannel) {
                 params["clumpChannel"] = "subClumpId";
-                followRenamedChannel(impl_->nodes(), channelReaders(before, dst, ownChannel), ownChannel, "subClumpId");
+                followRenamedChannel(impl_->nodes(), readers, ownChannel, "subClumpId");
             }
             return true;
         }
-        return false;
-    }
-    // Curves (not a Clump) linked to the centers of a Clump clumping inside upstream clumps: those
-    // curves shape the clumps within each upstream clump (upstreamClumpCurves).
-    if (input == "centers" && nodeType(dst) == op::kClump) {
-        for (json& n : impl_->nodes()) {
-            if (!n.is_object() || n.value("name", std::string()) != dst || !n.contains("params") || !n["params"].is_object()) continue;
-            json& params = n["params"];
-            const auto it = params.find("centersFrom");
-            if (it != params.end() && it->is_string() && it->get<std::string>() == "upstreamClump") {
-                params["centersFrom"] = "upstreamClumpCurves";
-                return true;
+        if (!modern) {
+            params["centersFrom"] = fromGuidesNode() ? "inputCurves" : "inputPoints";
+            return true;
+        }
+        if (text("clumpBy", "count") == "centers") return false;
+        params["clumpBy"] = "centers";
+        // A Scatter's stubs straight in, that Scatter feeding nothing else: points.
+        if (nodeType(src) == op::kScatter) {
+            std::size_t uses = 0;
+            for (const json& c : impl_->connectionsView()) {
+                if (c.is_object() && c.value("from", std::string()) == src) ++uses;
+            }
+            for (json& n : impl_->nodes()) {
+                if (uses == 1 && n.is_object() && n.value("name", std::string()) == src) {
+                    if (!n.contains("params") || !n["params"].is_object()) n["params"] = json::object();
+                    n["params"]["length"] = 0.0;
+                }
             }
         }
+        return true;
     }
     struct Switch {
         const char *type, *input, *param, *from, *to, *toForGuides;
     };
-    static const Switch kSwitches[] = {{op::kClump, "centers", "centersFrom", "pick", "inputPoints", "inputCurves"},
-                                       {op::kCards, "guides", "cardsFrom", "strands", "guides", "guides"}};
+    static const Switch kSwitches[] = {{op::kCards, "guides", "cardsFrom", "strands", "guides", "guides"}};
     for (const Switch& sw : kSwitches) {
         if (input != sw.input) continue;
         for (json& n : impl_->nodes()) {
@@ -1170,10 +1287,24 @@ bool GraphEdit::adoptUpstreamClump(const std::string& node) {
         at = inputs.empty() ? std::string() : impl_->sourceOf(at, inputs[0].value("name", std::string()));
     }
     if (at.empty() || (nodeType(at) != op::kClump && nodeType(at) != op::kBraid)) return false;
+    // Version 4: within that Clump's clumps (clumpBy centers, or a within already set: the user's);
+    // saved before: centersFrom upstreamClump by upstreamChannel.
+    const bool modern = storedVersion(*dst, impl_->spec(node)) >= 4;
+    const auto within = params.find("within");
+    if (modern && within != params.end() && within->is_string() && !within->get<std::string>().empty()) return false;
+    const auto by = params.find("clumpBy");
+    if (modern && by != params.end() && by->is_string() && by->get<std::string>() == "centers") return false;
+    auto clumpWithin = [&](const std::string& channel) {
+        if (modern) {
+            params["within"] = channel;
+        } else {
+            params["centersFrom"] = "upstreamClump";
+            params["upstreamChannel"] = channel;
+        }
+    };
     if (nodeType(at) == op::kBraid) {
         // After a Braid: clumps along each section of each braid (its braidSection, with braidId).
-        params["centersFrom"] = "upstreamClump";
-        params["upstreamChannel"] = "braidSection";
+        clumpWithin("braidSection");
         return true;
     }
     std::string upChannel = "clumpId";
@@ -1188,8 +1319,7 @@ bool GraphEdit::adoptUpstreamClump(const std::string& node) {
     // (Who reads its clumps, before it writes them as subClumpId.)
     const auto readers = ownChannel == upChannel ? channelReaders(toJson(), node, ownChannel)
                                                  : std::vector<std::pair<std::string, std::string>>();
-    params["centersFrom"] = "upstreamClump";
-    params["upstreamChannel"] = upChannel;
+    clumpWithin(upChannel);
     if (ownChannel == upChannel) {
         params["clumpChannel"] = "subClumpId";
         followRenamedChannel(impl_->nodes(), readers, ownChannel, "subClumpId");
@@ -1201,6 +1331,23 @@ bool GraphEdit::disconnect(const std::string& dst, const std::string& input) {
     bool found = false;
     impl_->disconnect(dst, input, &found);
     return found;
+}
+
+bool GraphEdit::disconnectByHand(const std::string& dst, const std::string& input) {
+    if (!disconnect(dst, input)) return false;
+    // A Clump (version 4) whose centers link the user took away, clumping by them: back to picking
+    // its own (clumpBy count), nothing being linked to take them from. A saved one stays as saved.
+    if (input == "centers" && nodeType(dst) == op::kClump) {
+        for (json& n : impl_->nodes()) {
+            if (!n.is_object() || n.value("name", std::string()) != dst) continue;
+            if (storedVersion(n, impl_->spec(dst)) < 4 || !n.contains("params") || !n["params"].is_object()) break;
+            json& params = n["params"];
+            const auto by = params.find("clumpBy");
+            if (by != params.end() && by->is_string() && by->get<std::string>() == "centers") params["clumpBy"] = "count";
+            break;
+        }
+    }
+    return true;
 }
 
 GraphEdit::Detached GraphEdit::detach(const std::string& name, double drop) {
@@ -1746,6 +1893,32 @@ bool GraphEdit::braidTubesOffered(const std::string& node) const {
     }
 }
 
+bool GraphEdit::braidTubesAsGuides(const std::string& node) const {
+    if (!braidTubesOffered(node)) return false;
+    // Up the guides' chain (each node's first input of guides or curves) to what made them.
+    std::set<std::string> seen;
+    for (std::string at = node; !at.empty() && seen.insert(at).second;) {
+        const nlohmann::json* n = impl_->find(at);
+        if (!n) return true;
+        const std::string type = n->value("type", std::string());
+        if (type == "Guides" || type == "Braid") return false;  // (their tubes)
+        if (type == "ToGuides") return true;
+        std::string next;
+        try {
+            for (const nlohmann::json& port : impl_->spec(at)["inputs"]) {
+                const std::string kind = port.value("type", std::string());
+                if (kind != "Guides" && kind != "Curves") continue;
+                next = impl_->sourceOf(at, port.value("name", std::string()));
+                break;
+            }
+        } catch (const std::exception&) {
+            return true;  // (a node no operator makes)
+        }
+        at = next;
+    }
+    return true;
+}
+
 bool GraphEdit::braidTubesShown(const std::string& node, const std::string& shown) const {
     if (!braidTubesOffered(node)) return false;
     const std::vector<std::string> names = braidTubeNames(shown);
@@ -1891,7 +2064,8 @@ std::vector<std::string> GraphEdit::problems(bool feedingOutput) const {
             if (!value.is_object()) continue;
             for (const auto& [key, label] : mapSources) {
                 if (!value.contains(key)) continue;
-                if (unset(value[key])) found.push_back(name + "." + param + ": the " + label + " has no name");
+                // (A painted map not picked yet is none: the param's plain value, graph_io's paramFromJson.)
+                if (unset(value[key]) && std::string(key) != "guide") found.push_back(name + "." + param + ": the " + label + " has no name");
                 break;
             }
         }

@@ -321,8 +321,11 @@ class ArnoldTest(unittest.TestCase):
 
     def test_scales_presets_render_and_spikes_follow_their_strands(self):
         # The scales presets driven by guides and flow, rendered by kick (the pictures' paths
-        # printed); Swept spikes' plates bend along the guides out past the sphere (follow strand),
-        # covering more of the frame than the same plates flat on the skin.
+        # printed); Swept spikes' plates bend along the guides out past the sphere (follow strand):
+        # nearly all of their points well off the unit sphere, where the same plates on the skin
+        # keep many on it. (Not by the frame they cover: plates on the skin stack since #161, each
+        # tilted and raised clear of those under it, and these plates, far longer than the sphere
+        # is round, stand off it as far as the frame's edge too.)
         from groomlab import presets
         for sky in cmds.ls(type="aiSkyDomeLight"):
             cmds.setAttr(sky + ".camera", 0)  # a black background
@@ -338,8 +341,20 @@ class ArnoldTest(unittest.TestCase):
         with open(os.path.splitext(ASS_PATH)[0] + "_scales_swept_spikes.ass") as f:
             self.assertRegex(f.read(), r"\npolymesh\s*\n\{\s*\n\s*name\s+\S*scales\b")
         groomlab.set_param(self.groom, "spikes", "follow", "skin")
-        flat = sum(1 for p in self.render("swept_spikes_flat", kind="scales") if max(p) > 0.002)
-        self.assertGreater(covered["swept_spikes"], 1.15 * flat, covered)
+        self.render("swept_spikes_flat", kind="scales")
+
+        def off_skin(name):  # the share of the scales' points over 1.5 from the sphere's center
+            with open(os.path.splitext(ASS_PATH)[0] + "_scales_%s.ass" % name) as f:
+                text = f.read()
+            start = text.index(" vlist ", text.index("/groomLab1Shape/scales"))
+            numbers = text[start:text.index(" nlist ", start)].split()[4:]
+            points = [[float(v) for v in numbers[i:i + 3]] for i in range(0, len(numbers) - 2, 3)]
+            self.assertGreater(len(points), 1000, name)
+            return sum(1 for p in points if p[0] * p[0] + p[1] * p[1] + p[2] * p[2] > 2.25) / float(len(points))
+
+        swept, flat = off_skin("swept_spikes"), off_skin("swept_spikes_flat")
+        self.assertGreater(swept, 0.95, (swept, flat))
+        self.assertLess(flat, 0.8, (swept, flat))
         self.assertGreater(min(covered.values()), 3000, covered)
 
     def test_alembic_guides_render(self):
@@ -703,6 +718,46 @@ class ArnoldTest(unittest.TestCase):
         text = open(ASS_PATH).read()
         for shader in ("ramp_rgb", "state_vector", "user_data_float", "dot", "abs"):
             self.assertIn(shader, text)
+
+    def test_a_feather_underside_builds_its_network(self):
+        # FeatherColor's underside: create_hair_shader mixes the base color toward the under_color
+        # user data by under_mix times an aiRange (smoothstep, -band..band) of the camera ray
+        # against the root normal, under the iridescence's mix. (Plain hair, no feathers here: the
+        # strands carry no underside, so the curves declare none and the network mixes nothing.)
+        graph = with_hair_color(self.use_density(150), "color", {"melanin": 0.3})
+        graph = with_hair_color(graph, "under", {"pattern": "none", "underStrength": 0.8, "iridescence": 0.5},
+                                node_type="FeatherColor")
+        groomlab.set_graph(self.groom, graph)
+        self.assertEqual(groomlab.errors(self.groom), [])
+        from groomlab.shading import hair_look_json
+        look = hair_look_json(self.groom)
+        self.assertTrue(look["underside"])
+        self.assertAlmostEqual(look["undersideBand"], groomlab_core.UNDERSIDE_BAND, places=6)
+        hair = groomlab.create_hair_shader(self.groom, name="undersideHair")
+        iridescence = base_color_sources(hair)[0]
+        self.assertEqual(cmds.nodeType(iridescence), "blendColors")  # the iridescence's mix, last
+        under = cmds.listConnections(iridescence + ".color2", source=True, destination=False)[0]
+        self.assertEqual(under, hair + "_underside_base")
+        color = cmds.listConnections(under + ".color1", source=True, destination=False)[0]
+        self.assertEqual(cmds.getAttr(color + ".attribute"), "under_color")
+        amount = cmds.listConnections(under + ".blender", source=True, destination=False)[0]
+        mix = cmds.listConnections(amount + ".input2X", source=True, destination=False)[0]
+        self.assertEqual(cmds.getAttr(mix + ".attribute"), "under_mix")
+        side = cmds.listConnections(amount + ".input1X", source=True, destination=False)[0]
+        self.assertEqual(cmds.nodeType(side), "aiRange")
+        self.assertTrue(cmds.getAttr(side + ".smoothstep"))
+        self.assertAlmostEqual(cmds.getAttr(side + ".inputMin"), -groomlab_core.UNDERSIDE_BAND, places=6)
+        self.assertAlmostEqual(cmds.getAttr(side + ".inputMax"), groomlab_core.UNDERSIDE_BAND, places=6)
+        top = cmds.listConnections(under + ".color2", source=True, destination=False)[0]
+        self.assertEqual(cmds.getAttr(top + ".attribute"), "hair_color")
+        # The core's weight: 1 seen from below, 0 from the top, half edge-on.
+        self.assertEqual(groomlab_core.underside_weight(-1.0), 1.0)
+        self.assertEqual(groomlab_core.underside_weight(1.0), 0.0)
+        self.assertAlmostEqual(groomlab_core.underside_weight(0.0), 0.5, places=6)
+        cmds.arnoldExportAss(filename=ASS_PATH, asciiAss=True)
+        text = open(ASS_PATH).read()
+        self.assertIn("range", text)
+        self.assertNotRegex(block(read_curves_node(ASS_PATH)["text"], "curves"), r"declare under_color")
 
     def test_merged_plain_strands_keep_their_own_color_per_point(self):
         # A Merge of a plain look (first: the main HairColor) and a tipped one: the plain strands'

@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "groomlab/card_coverage.h"
 #include "groomlab/color.h"
 #include "groomlab/color_patterns.h"
 #include "groomlab/curve.h"
@@ -425,7 +426,13 @@ void NodeColorChannel::fill(const DisplaySettings& settings, DisplayInputs& in, 
 }
 
 void fillBraidTubes(const DisplaySettings& settings, DisplayInputs& in, const std::function<const GroomSession&()>& session) {
-    in.braidTubes = settings.braidTubes.empty() ? nullptr : session().braidTubeMesh(settings.braidTubes);
+    in.braidTubes = nullptr;
+    in.shownGuides.clear();
+    if (!settings.braidTubes.empty()) {
+        const GroomSession& shown = session();  // (asked once)
+        in.braidTubes = shown.braidTubeMesh(settings.braidTubes);
+        in.shownGuides = shown.shownNodeGuides(settings.braidTubes);  // Show Guides: guides with no tubes
+    }
     // (The tubes drawn: a braid's parent guides as their braids, issue 148, in every host.)
     in.braidParentTubes = settings.tubes ? session().braidParentTubes() : nullptr;
 }
@@ -524,6 +531,21 @@ void StrandColors::write(float* rgba) const {
     if (strands) write(rgba, 0, strands->strandCount());
 }
 
+void StrandColors::writeUnder(float* rgba, std::size_t first, std::size_t end) const {
+    if (!strands || first >= end) return;
+    const StrandSet& s = *strands;
+    const std::size_t base = s.strandBegin(first);
+    const std::size_t from = base, to = end < s.strandCount() ? s.strandBegin(end) : s.pointCount();
+    parallelFor(from, to, [&](std::size_t p) {
+        float* out = rgba + (p - base) * 4;
+        for (std::size_t k = 0; k < 4; ++k) out[k] = under[k] ? (*under[k])[p] : 0.0f;
+    }, std::size_t{1} << 14);
+}
+
+void StrandColors::writeUnder(float* rgba) const {
+    if (strands) writeUnder(rgba, 0, strands->strandCount());
+}
+
 std::vector<float> StrandColors::rgba() const {
     std::vector<float> out(vertexCount() * 4);
     write(out.data());
@@ -568,7 +590,18 @@ std::shared_ptr<const StrandColors> strandLookColors(const StrandsPtr& strands, 
     out->wetness = wetness;
     std::uint64_t iridescenceKey = iridescence ? parallelDigest(*iridescence) : 0;
     if (wetness) iridescenceKey = hashCombine(iridescenceKey ^ (out->wetnessPerPoint ? 0x3E7ull : 0x3E8ull), parallelDigest(*wetness));
-    const bool kept = iridescence || wetness;
+    // And FeatherColor's underside, a stream of its own (writeUnder): all four channels, or none.
+    bool underAll = true;
+    for (std::size_t k = 0; k < 4; ++k) {
+        const std::vector<float>* c = s.pointChannel(k < 3 ? kUnderColorChannels[k] : kUnderMixChannel);
+        underAll = underAll && c && c->size() == s.pointCount();
+        out->under[k] = c;
+    }
+    if (!underAll) out->under = {};
+    for (const std::vector<float>* c : out->under) {
+        if (c) iridescenceKey = hashCombine(iridescenceKey ^ 0x0DE5ull, parallelDigest(*c));
+    }
+    const bool kept = iridescence || wetness || out->hasUnder();
     // HairColor's RGB, per point (a tip blend) before per strand, as the render takes them.
     for (const bool perPoint : {true, false}) {
         std::array<const std::vector<float>*, 3> rgb{};
@@ -2023,6 +2056,7 @@ DisplayInputs DisplayInputs::fromView(const ViewResult& view, bool stroke) {
     in.scalp = view.scalp;
     in.hierarchy = view.drawn();  // (issue 130: guides the graph shapes, as shaped)
     in.parts = view.parts;
+    in.foundParts = view.foundParts;
     in.flow = view.flow;
     in.cards = view.cards;
     in.strandsVersion = view.versions.strands;
@@ -2295,7 +2329,8 @@ void DisplayBuilder::buildInstances(const DisplayInputs& in, const DisplaySettin
     };
     // The strands they sit on: their points as at the last build (the same strands, or later ones
     // holding the very same points: a Width or HairColor edit, StrandChanges::pointsKept) keep the
-    // instances as built; with instances scaled by their strand's width, its widths too. Strands
+    // instances as built; with instances sized by their strand's width (scaled by it, fitted round
+    // it, or a scale: as broad as its root's width, issue 165), its widths too. Strands
     // of no known serial (a host's own, or at rest while it carries them) key by their version.
     const std::shared_ptr<const InstanceSet>& set = in.strands ? in.strands->instances() : instancesOf_;
     std::uint64_t points = hashCombine(hash64(in.strandsVersion), 0x1A5u);
@@ -2304,7 +2339,9 @@ void DisplayBuilder::buildInstances(const DisplayInputs& in, const DisplaySettin
                                 ((in.strandsSerial == instancesSerial_ && in.strandsVersion == instancesVersion_) ||
                                  (in.changesBase == instancesSerial_ && in.strandsChanges && in.strandsChanges->pointsKept));
         const bool byWidth = std::any_of(instances->instances.begin(), instances->instances.end(),
-                                         [](const InstanceSet::Instance& i) { return i.scaleByWidth; });
+                                         [](const InstanceSet::Instance& i) {
+                                             return i.scaleByWidth || i.onSkin || (i.fitStrand && i.fitWidth);
+                                         });
         const std::vector<float>& widths = in.strands->widths();
         const std::uint64_t widthsDigest =
             byWidth && in.strandsSerial != instancesSerial_ ? parallelDigest(widths.data(), widths.size()) : instancesWidths_;
@@ -2411,6 +2448,13 @@ void DisplayBuilder::buildGuides(const DisplayInputs& in, const DisplaySettings&
     if (moving) {
         key = hashCombine(key, in.movingGuides->contentHash());
         for (const float c : theme.movingGuides) key = hashFloat(key, c);
+    }
+    // Show Guides: the shown nodes' guides (their content and color).
+    for (const GuidesPtr& shown : in.shownGuides) {
+        if (!shown) continue;
+        key = hashCombine(key, shown->contentHash());
+        const Vec3f c = shown->hasDisplayColor() ? shown->displayColor() : Vec3f(theme.movingGuides[0], theme.movingGuides[1], theme.movingGuides[2]);
+        key = hashFloat(hashFloat(hashFloat(key, c.x), c.y), c.z);
     }
     if (!rebuild(DisplayPart::Guides, key)) return;
     // By group (or by a layer, black to white), other levels dimmed when one is isolated, frozen
@@ -2647,6 +2691,41 @@ void DisplayBuilder::buildGuides(const DisplayInputs& in, const DisplaySettings&
             }
         }
     }
+    // Show Guides: the shown nodes' guides (a To Guides node's), each set in its own color with its
+    // points as the guides' are, whether the groom's guides show or not (the node's own button).
+    for (const GuidesPtr& shown : in.shownGuides) {
+        if (!shown) continue;
+        const Vec3f own = shown->hasDisplayColor() ? shown->displayColor()
+                                                  : Vec3f(theme.movingGuides[0], theme.movingGuides[1], theme.movingGuides[2]);
+        const std::array<float, 3> color{own.x, own.y, own.z};
+        std::size_t every = 1;  // ("all" points within the budget, as the groom's guides)
+        if (pointMode == 2) {
+            std::size_t total = 0;
+            for (const Guide& g : shown->guides()) total += g.points.size();
+            every = std::max<std::size_t>(1, (total + kPointBudget - 1) / kPointBudget);
+        }
+        for (const Guide& g : shown->guides()) {
+            if (g.points.size() < 2) continue;
+            const std::size_t first = guides.positions.size() / 3;
+            const std::size_t drawn = appendGuideCurve(guides, g.points, smoothing);
+            guides.colors.resize((first + drawn) * 4);
+            for (float* out = guides.colors.data() + first * 4; out < guides.colors.data() + guides.colors.size(); out += 4) {
+                out[0] = color[0];
+                out[1] = color[1];
+                out[2] = color[2];
+                out[3] = 1.0f;
+            }
+            if (pointMode != 0) {
+                const std::size_t n = g.points.size();
+                for (std::size_t k = 0; k < n; ++k) {
+                    const bool end = k == 0 || k + 1 == n;
+                    if (pointMode == 1 ? !end : !(end || k % every == 0)) continue;
+                    dots.points.push_back(g.points[k]);
+                    dots.colors.push_back(color);
+                }
+            }
+        }
+    }
     // A viewed Clump's centers: a dot at each one's root, whether guides show or not.
     if (in.clumpCenters) {
         for (const Vec3f& p : *in.clumpCenters) {
@@ -2803,9 +2882,14 @@ void DisplayBuilder::buildOverlays(const DisplayInputs& in, const DisplaySetting
     // Parts with the guides.
     item(DisplayItemId::Parts).color = s.theme.parts;
     item(DisplayItemId::Parts).lineWidth = 2.0f;
-    if (rebuild(DisplayPart::Parts, hashCombine(in.parts ? in.parts->contentHash() : 0, (s.guides ? 1u : 0u) + (s.parts ? 2u : 0u)))) {
+    // (The painted parts and those found, one set of lines.)
+    const std::uint64_t partsKey = hashCombine(in.parts ? in.parts->contentHash() : 0, in.foundParts ? in.foundParts->contentHash() : 0);
+    if (rebuild(DisplayPart::Parts, hashCombine(partsKey, (s.guides ? 1u : 0u) + (s.parts ? 2u : 0u)))) {
         DisplayGeometry lines;
-        if (in.parts && s.guides && s.parts) appendPartLines(lines, *in.parts);
+        if (s.guides && s.parts) {
+            if (in.parts) appendPartLines(lines, *in.parts);
+            if (in.foundParts) appendPartLines(lines, *in.foundParts);
+        }
         lines.overlay = true;
         put(DisplayItemId::Parts, std::move(lines));
     }
@@ -2831,14 +2915,21 @@ void DisplayBuilder::buildOverlays(const DisplayInputs& in, const DisplaySetting
 void DisplayBuilder::buildCards(const DisplayInputs& in, const DisplaySettings& s) {
     // The Cards nodes' cards in cards view (where no card mesh shows them): hair shading with
     // their baked maps, or solid in the theme's card color without them.
-    item(DisplayItemId::Cards).color = s.theme.cards;
     const int sculpt = hairDisplay(in, s);
     const bool textured = s.drawCards && s.cardTextures;
-    const std::uint64_t key =
+    // Coverage error: each card in its error's color (the result handed in, when it is of these
+    // cards; else they draw as without it), the item's color white (the vertices' own).
+    const CardCoverage* coverage = s.drawCards && s.cardCoverage && in.cards && in.cardCoverage &&
+                                           cardCoverageMatches(*in.cardCoverage, *in.cards)
+                                       ? in.cardCoverage.get()
+                                       : nullptr;
+    item(DisplayItemId::Cards).color = coverage ? DisplayTheme::RGBA{1.0f, 1.0f, 1.0f, 1.0f} : s.theme.cards;
+    std::uint64_t key =
         hashCombine(hash64(in.cardsVersion), (sculpt == 2 ? 1u : 0u) + (s.drawCards ? 2u : 0u) + (textured ? 4u : 0u));
+    if (coverage) key = hashCombine(key, coverage->cardsDigest);
     if (!rebuild(DisplayPart::Cards, key)) return;
     DisplayGeometry cards;
-    if (in.cards && s.drawCards && sculpt != 2) cards = cardGeometry(*in.cards, textured);
+    if (in.cards && s.drawCards && sculpt != 2) cards = cardGeometry(*in.cards, textured, coverage);
     put(DisplayItemId::Cards, std::move(cards));
 }
 

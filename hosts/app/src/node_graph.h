@@ -329,7 +329,6 @@ public:
     std::string addDotAt(const QPointF& widget);  // a free dot there (the search's Dot); its name
     void selectPortal(int dot) { selectedPortal_ = dot; selectedBackdrop_ = -1; updateProperties(); update(); }
     // A port's center, widget units (tests); NaN for no such port.
-    QPointF portPoint(const std::string& node, const std::string& port, bool output) const;
     void renameSelected();     // the prompt, then the document's rename
     void duplicateSelected();  // Ctrl+D: the copies read what the nodes read
     void setSelectedAsOutput();
@@ -450,6 +449,7 @@ private:
         std::string libraryLabel;      // a node from the node library: its label
         bool updateAvailable = false;  // the library has a newer copy of it
         bool tubes = false;            // Show Tubes on its header (GraphEdit::braidTubesOffered)
+        bool tubesAsGuides = false;    // ... an eye, Show Guides (GraphEdit::braidTubesAsGuides: a To Guides node)
         bool scalpView = false;        // Show on Scalp on its header (GraphEdit::scalpViewOffered)
         bool viewable = false;         // View Up to Here (GraphEdit::viewable)
         int foldedIn = -1;             // the folded backdrop hiding it (an index into backdrops_)

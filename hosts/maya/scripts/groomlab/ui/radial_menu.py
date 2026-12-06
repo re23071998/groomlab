@@ -622,14 +622,6 @@ def pick_group(name):
                  warning=False)
 
 
-def show_group(name, visible):
-    """A guide group of the current groom shown or hidden (the Guides panel's eye)."""
-    from groomlab import guides
-    guides.show_guide_group(_groom(), name, visible)
-    _refresh_groups_panel()
-    messages.say("%s %s" % (name, "shown" if visible else "hidden"), warning=False)
-
-
 def _ring(entries, slots=8):
     out = []
     for entry in entries:
@@ -1367,11 +1359,7 @@ _server = None
 def _app_icons():
     """The app's icons (hosts/app/icons, installed beside the page as ui/icons): every icon a menu
     item can name, the Maya module's icons being only the tools'."""
-    for folder in (os.path.join(definitions.folder(), "icons"),
-                   os.path.normpath(os.path.join(definitions.folder(), os.pardir, os.pardir, "hosts", "app", "icons"))):
-        if os.path.isdir(folder):
-            return folder
-    return ""
+    return widgets.app_icon_dir()
 
 
 def editor_catalog():

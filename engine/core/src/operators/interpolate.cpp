@@ -287,7 +287,7 @@ float swingTurns(const std::vector<Vec3f>& way, const std::vector<Vec3f>& low) {
             continue;
         }
         const Vec3f unit = across * (1.0f / a);
-        if (had) angle += std::acos(std::clamp(unit.dot(before), -1.0f, 1.0f));
+        if (had) angle += pm::acos(std::clamp(unit.dot(before), -1.0f, 1.0f));
         before = unit;
         had = true;
     }
@@ -1238,8 +1238,10 @@ public:
     std::string category() const override { return "grow"; }
     // 2: blend directions by default (nodes saved before keep offsets: ParamSpec::formerDefault).
     // 3: keepCurls takes a guide's swing as curl by its turns (a bend none) and only grows a
-    // strand's swing back (version 2 nodes as they were).
-    int version() const override { return 3; }
+    // strand's swing back (version 2 nodes as they were). 4: partsFrom retired: the parts it keeps
+    // to are the "parts" external, the painted ones and those a Part node of partsFrom auto before
+    // it found (Graph::handOnFoundParts); version 3 nodes finding their own (partsFrom auto) keep it.
+    int version() const override { return 4; }
     std::vector<PortSpec> inputs() const override {
         return {{"strands", PortType::Strands}, {"guides", PortType::Guides, true}, {"scalp", PortType::Mesh, true}};
     }
@@ -1304,14 +1306,17 @@ public:
                 .soft(0.5, 20)
                 .in("Curls")
                 .when("take", {"shape"}).adv(),
-            ParamSpec{"respectParts", true, "Never blend guides from the other side of a part"}.adv(),
+            ParamSpec{"respectParts", true, "Never blend guides from the other side of a part: the parts drawn with "
+                                            "the Part tool, and those a Part node set to partsFrom auto finds before it "
+                                            "(on the guides: the parting combed into them)"}.adv(),
             ParamSpec{"partsFrom", std::string("painted"),
                       "Which parts: painted, the lines drawn with the Part tool; auto, found where the guides split "
                       "(flowing away to both sides of a line, as the Part node's auto finds them), so a parting "
                       "combed into the guides keeps the hair apart without drawing it",
                       "", {"painted", "auto"}}
                 .when("respectParts", {"true"})
-                .adv(),
+                .adv()
+                .retiredIn(4),
             ParamSpec{"followSurface", true, "Measure how far guides reach along the scalp (the scalp input), not in a "
                                               "straight line, so they do not reach across an ear, a fold or a thin shell "
                                               "(the same on a smooth scalp)"}
@@ -1862,6 +1867,10 @@ private:
         const PartsPtr parts = !params().getBool("respectParts")            ? nullptr
                                : params().getString("partsFrom") == "auto" ? autoPartsOf(*guides, scalp.get())
                                                                            : valueAs<PartsPtr>(ctx.external("parts"));
+        if (!parts && params().getBool("respectParts") && params().getString("partsFrom") == "auto") {
+            ctx.note("no parts found in the guides: they split nowhere (90 degrees apart, over 15% of the scalp); "
+                     "the strands blend as without parts");
+        }
         BindParams b = bindParams(roots.size(), parts.get(), align);
 
         // Where each strand looks for its guides: its root on the rest scalp when there is one.

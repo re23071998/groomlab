@@ -1629,6 +1629,31 @@ class GroomingTest(unittest.TestCase):
             self.assertEqual(sum(1 for v in values if v == 1.0), painted)
             self.assertEqual(values[761], 1.0)
 
+    def test_whole_faces_on_a_guide_map_fills_whole_guides(self):
+        # Issue 157: on a guide map Paint's Whole Faces (Whole guides) fills each guide the dab
+        # reaches, root to tip; without it a dab at a guide's tip paints only the points near it.
+        n = (math.sin(0.35), math.cos(0.35), 0.2)
+        tip = tuple(2.1 * c for c in n)  # the first guide's tip, far from every other guide
+
+        def layers(name):
+            data = json.loads(cmds.getAttr(self.groom + ".guideData"))
+            return [g["pointAttributes"][name] for g in data.get("guides", []) if name in (g.get("pointAttributes") or {})]
+
+        for whole in (False, True):
+            name = "whole%d" % whole
+            groomlab.add_map(self.groom, name, 0.0)
+            groomlab.brush_stroke(self.groom, "paint", [tip], radius=0.1, strength=1.0, attribute=name, value=1.0,
+                                  hardness=1.0, paint_whole_faces=whole)
+            painted = layers(name)
+            self.assertEqual(len(painted), 1, painted)  # the one guide reached
+            values = painted[0]
+            self.assertGreater(len(values), 2)
+            self.assertEqual(values[-1], 1.0)
+            if whole:
+                self.assertEqual(values, [1.0] * len(values))  # root to tip
+            else:
+                self.assertEqual(values[0], 0.0)  # the root, out of reach
+
     def test_no_undo_leaves_the_queue_as_it_found_it(self):
         # Bookkeeping out of the undo queue: off inside (nested too), back on after; and a queue a
         # user or script turned off stays off (those blocks used to turn it on whatever it was).
@@ -4079,6 +4104,38 @@ class GroomingTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             cmds.groomLabTransfer(self.groom, scalp=sculpt)  # already there
 
+    def test_an_auto_part_on_the_guides_draws_the_lines_it_finds(self):
+        # A parting combed into the guides (leaning apart either side of x = 0 over the top) and a
+        # Part of partsFrom auto on them before Interpolate: the lines it finds draw with the parts
+        # (groomLabGraphStats -overlays: foundParts), along the parting; none drawn.
+        groomlab.clear_guides(self.groom)
+        curves = []
+        for z in [0.1 * i - 0.5 for i in range(11)]:
+            for x in (-0.4, -0.25, -0.1, 0.1, 0.25, 0.4):
+                length = math.sqrt(x * x + 1.0 + z * z)
+                n = (x / length, 1.0 / length, z / length)
+                lean = (0.6 if x > 0 else -0.6, 0.3, 0.0)
+                curves.append(cmds.curve(degree=1, point=[n, tuple(n[i] + 0.5 * lean[i] for i in range(3)),
+                                                          tuple(n[i] + lean[i] for i in range(3))]))
+        groomlab.guides_from_curves(self.groom, curves)
+        overlays = json.loads(cmds.groomLabGraphStats(self.groom, overlays=True))
+        self.assertEqual((overlays["parts"], overlays["foundParts"]), ([], []))
+        graph = groomlab.get_graph(self.groom, expand_default=True)
+        graph["nodes"].append({"name": "find", "type": "Part", "version": 3, "params": {"partsFrom": "auto", "strength": 0.0}})
+        for c in graph["connections"]:
+            if c["to"] == "interpolate" and c["input"] == "guides":
+                c["from"] = "find"
+        graph["connections"].append({"from": "guides", "to": "find", "input": "strands"})
+        groomlab.set_graph(self.groom, graph)
+        self.assertEqual(groomlab.errors(self.groom), [])
+        overlays = json.loads(cmds.groomLabGraphStats(self.groom, overlays=True))
+        self.assertEqual(overlays["parts"], [])
+        self.assertEqual(len(overlays["foundParts"]), 1)
+        line = overlays["foundParts"][0]
+        self.assertGreater(len(line), 4)
+        for p in line:
+            self.assertLess(abs(p[0]), 0.1, p)
+
     def test_parts_from_curves(self):
         groomlab.clear_guides(self.groom)
         # Two guides either side of x = 0 near the top, leaning apart.
@@ -4352,6 +4409,31 @@ class GroomingTest(unittest.TestCase):
         self.assertFalse(cmds.getAttr(self.groom + ".displayCardTextures"))
         self.assertEqual(groomlab.errors(self.groom), [])
 
+    def test_card_coverage(self):
+        # Coverage error (card_coverage.h, every host's): the cards view's cards measured on demand,
+        # each card's score and the groom's, the text the Cards node's panel shows; a display
+        # attribute (off by default) that never upsets the evaluation.
+        self.assertTrue(cmds.attributeQuery("displayCardCoverage", node=self.groom, exists=True))
+        self.assertFalse(cmds.getAttr(self.groom + ".displayCardCoverage"))
+        groomlab.create_cards(self.groom, max_cards=12)  # (shows them: the cards view)
+        count = cmds.getAttr(self.groom + ".outStrandCount")
+        measured = groomlab.card_coverage(self.groom, show=True)
+        self.assertTrue(cmds.getAttr(self.groom + ".displayCardCoverage"))
+        cards = groomlab.card_stats(self.groom)["cards"]
+        self.assertEqual(measured["cards"], cards)
+        self.assertEqual(measured["views"], 13)
+        self.assertTrue(measured["current"])
+        self.assertTrue(0.0 < measured["total"]["iou"] <= 1.0)
+        self.assertEqual(measured["good"] + measured["fair"] + measured["bad"], cards)
+        self.assertEqual(len(measured["worst"]), min(5, cards))
+        self.assertTrue(measured["text"].startswith("Coverage "))
+        # Asked again for the same cards: the same measure (not measured again).
+        self.assertEqual(groomlab.card_coverage(self.groom)["total"], measured["total"])
+        self.assertEqual(cmds.getAttr(self.groom + ".outStrandCount"), count)
+        groomlab.card_coverage(self.groom, show=False)
+        self.assertFalse(cmds.getAttr(self.groom + ".displayCardCoverage"))
+        self.assertEqual(groomlab.errors(self.groom), [])
+
     def test_cards_view_draws_through_every_toggle(self):
         # Drawn, not only evaluated: the viewport (offscreen here) with the cards view and its
         # textures switched on and off in every order. Turning the textured cards off once
@@ -4384,6 +4466,10 @@ class GroomingTest(unittest.TestCase):
         draw("cards once more")
         cmds.setAttr(self.groom + ".cardMaps", "", type="string")  # maps gone while shown
         draw("cards without maps")
+        groomlab.card_coverage(self.groom, show=True)  # each card in its coverage error's color
+        draw("cards by coverage")
+        groomlab.card_coverage(self.groom, show=False)
+        draw("cards flat again")
         # Guides, parts and flow over the hair (the overlay effect's pull), and depth-tested.
         self.assertTrue(cmds.getAttr(self.groom + ".displayOverlaysOnTop"))
         cmds.setAttr(self.groom + ".displayGuides", True)
@@ -6594,7 +6680,9 @@ class MotionTest(unittest.TestCase):
     def assert_export_matches_viewport(self, frames):
         viewport = {f: self.points_at(f) for f in frames}
         path = os.path.join(tempfile.mkdtemp(prefix="groomlab_jiggle_"), "jiggle.abc")
-        self.assertEqual(groomlab.export_alembic(self.groom, path, start=frames[0], end=frames[-1]), frames[-1] - frames[0] + 1)
+        # Point for point: no points added where the simulated strands turn sharply.
+        self.assertEqual(groomlab.export_alembic(self.groom, path, start=frames[0], end=frames[-1], refine_angle=0.0),
+                         frames[-1] - frames[0] + 1)
         before = set(cmds.ls(long=True))
         cmds.loadPlugin("AbcImport", quiet=True)
         cmds.AbcImport(path, mode="import")

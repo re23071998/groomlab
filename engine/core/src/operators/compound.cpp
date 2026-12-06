@@ -236,7 +236,24 @@ public:
         if (!d) return;
         std::lock_guard<std::mutex> lock(d->mutex);
         applyExposed(*d);
-        for (SoftPart& part : d->doc->graph.softParts(d->doc->output, ctx)) out->push_back(std::move(part));
+        for (SoftPart& part : d->doc->graph.softParts(d->doc->output, ctx)) {
+            if (!part.found) out->push_back(std::move(part));  // (its own found ones: the inner graph's to soften)
+        }
+    }
+    // The parts its inner nodes found (a Part of partsFrom auto inside), and whether they hand them
+    // on: the nodes after it read them too.
+    PartsPtr partsFound() const override {
+        const auto d = definition();
+        if (!d) return nullptr;
+        std::lock_guard<std::mutex> lock(d->mutex);
+        return d->doc->graph.foundParts(d->doc->output);
+    }
+    bool handsOnParts() const override {
+        const auto d = definition();
+        if (!d) return false;
+        std::lock_guard<std::mutex> lock(d->mutex);
+        applyExposed(*d);
+        return d->doc->graph.handsOnParts(d->doc->output);
     }
 
 private:

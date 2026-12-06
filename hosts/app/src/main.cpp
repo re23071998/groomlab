@@ -12,6 +12,7 @@
 //            [--export-unity out.abc] [--export-vrscene out.vrscene] [--export-cards out.glb|out.gltf] [--export-maps folder/name]
 //            [--map-preset name] [--map-format tga|png|tiff|exr] [--map-bit-depth N] [--map-supersample N]
 //            [--export-frames a-b[:step]] [--export-density d] [--points-per-strand N] [--export-scale s]
+//            [--refine-angle degrees]
 //            [--cards-resolution N] [--bake-cards dir [--bake-name name]]
 //            [--screenshot out.png [--size WxH] [--frames N]] [--benchmark N] [--live-benchmark N [--live-mode orbit|hover|stroke|param]]
 //            [--ui-screenshot out.png [--ui-mode groom|look|cards|export] [--ui-graph] [--ui-panel name]
@@ -392,6 +393,8 @@ int main(int argc, char** argv) {
             exportRange = true;
         } else if (std::strcmp(arg, "--export-density") == 0 && hasValue) {
             exportOptions.density = static_cast<float>(std::atof(argv[++i]));
+        } else if (std::strcmp(arg, "--refine-angle") == 0 && hasValue) {
+            exportOptions.refineAngle = static_cast<float>(std::atof(argv[++i]));
         } else if (std::strcmp(arg, "--points-per-strand") == 0 && hasValue) {
             exportOptions.pointsPerStrand = std::atoi(argv[++i]);
         } else if (std::strcmp(arg, "--export-scale") == 0 && hasValue) {
@@ -433,7 +436,7 @@ int main(int argc, char** argv) {
                         "                [--export-vrscene out.vrscene] [--render-vray out.png [--vray-turntable N]]\n"
                         "                [--render-prman out.png [--prman-turntable N]]\n"
                         "                [--export-cards out.glb|out.gltf] [--export-frames a-b[:step]] [--export-density d]\n"
-                        "                [--points-per-strand N] [--export-scale s] [--cards-resolution N]\n"
+                        "                [--points-per-strand N] [--export-scale s] [--refine-angle degrees] [--cards-resolution N]\n"
                         "                [--export-maps folder/name [--map-preset name] [--map-format f] [--map-bit-depth N] [--map-supersample N]]\n"
                         "                [--bake-cards dir [--bake-name name]]\n"
                         "                [--screenshot out.png [--size WxH] [--frames N]] [--benchmark N]\n"
@@ -453,7 +456,7 @@ int main(int argc, char** argv) {
                         "brush settings: mode (comb, smooth, slide, lift, length, cut, curl, twist, straighten, attract,\n"
                         "                clump, paint, tube, erase, place, draw, part, flow, freeze), radius (px), strength, hardness,\n"
                         "                symmetry (x|y|z|none), symmetryCenter, level, group, pressure, maskByScalp, selectedOnly,\n"
-                        "                collide, stretch, sculptDensity, length, spacing, attribute, value,\n"
+                        "                collide, stretch, sculptDensity, sculptSegments, length, spacing, attribute, value,\n"
                         "                tubeChannel (width|flatness|twist), select (all|none|guide IDs: 3,4,9)\n");
             return 0;
         } else if (arg[0] == '-') {

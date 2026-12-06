@@ -323,6 +323,53 @@ TEST(AppPanels, ParamEditorsRoundTripEveryKindWithoutLosingMaps) {
     EXPECT_NEAR(longer[4].get<double>(), 1.0 / 3.0, 1e-6) << longer.dump();
     EXPECT_EQ(RampEditor::flipped(json::parse("[[0, 0], [0.5, 1, 2, 0, 0.25, 0.75], [1, 1]]")),
               json::parse("[[0, 1], [0.5, 1, 0, -2, 0.75, 0.25], [1, 0]]"));
+    // The curve's ends (ramp.h withEnds()): a key at 0 and at 1, added where the value has none
+    // (the value as it came until an edit), dragged up and down only, never removed, one handle
+    // each (the one into the curve).
+    ramp->setValue(json::parse("[[0, 1], [0.2, 0]]"));
+    EXPECT_EQ(ramp->keyCount(), 3u);
+    EXPECT_EQ(ramp->key(2), std::make_pair(1.0f, 0.0f));
+    EXPECT_EQ(ramp->value(), json::parse("[[0, 1], [0.2, 0]]"));
+    ramp->setValue(json::parse("[[0, 0.5]]"));
+    EXPECT_EQ(ramp->keyCount(), 2u);
+    EXPECT_EQ(ramp->value(), json::parse("[[0, 0.5]]"));
+    ramp->setValue(json::parse("[[0, 0], [0.5, 1], [1, 0.5]]"));
+    const QPointF first = ramp->keyPoint(0), last = ramp->keyPoint(2);
+    drag(first, first + QPointF(60, -20), Qt::NoModifier);  // right and up: only up
+    EXPECT_EQ(ramp->key(0).first, 0.0f);
+    EXPECT_GT(ramp->key(0).second, 0.05f);
+    drag(last, last + QPointF(-60, 20), Qt::NoModifier);  // left and down: only down
+    EXPECT_EQ(ramp->key(2).first, 1.0f);
+    EXPECT_LT(ramp->key(2).second, 0.45f);
+    ASSERT_EQ(ramp->keyCount(), 3u);
+    const QPointF inner = ramp->keyPoint(1);
+    drag(inner, inner + QPointF(30, 0), Qt::NoModifier);  // an inner key slides
+    EXPECT_GT(ramp->key(1).first, 0.55f);
+    // One handle at an end: out of the first key, into the last; both at an inner key.
+    EXPECT_FALSE(ramp->handleShown(0, 0));
+    EXPECT_TRUE(ramp->handleShown(0, 1));
+    EXPECT_TRUE(ramp->handleShown(2, 0));
+    EXPECT_FALSE(ramp->handleShown(2, 1));
+    EXPECT_TRUE(ramp->handleShown(1, 0) && ramp->handleShown(1, 1));
+    ramp->select(0);
+    const QPointF endHandle = ramp->handlePoints(0).second;
+    drag(endHandle, endHandle - QPointF(0, 25), Qt::AltModifier);
+    ASSERT_GE(ramp->value()[0].size(), 3u) << ramp->value().dump();  // (its slope set)
+    // An end is never removed (Delete, a double click); an inner key is.
+    ramp->select(0);
+    QKeyEvent del(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+    QApplication::sendEvent(ramp, &del);
+    EXPECT_EQ(ramp->keyCount(), 3u);
+    const QPointF end = ramp->keyPoint(2);
+    QMouseEvent twice(QEvent::MouseButtonDblClick, end, ramp->mapToGlobal(end), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(ramp, &twice);
+    EXPECT_EQ(ramp->keyCount(), 3u);
+    ramp->select(1);
+    QKeyEvent delInner(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+    QApplication::sendEvent(ramp, &delInner);
+    EXPECT_EQ(ramp->keyCount(), 2u);
+    EXPECT_EQ(ramp->key(0).first, 0.0f);
+    EXPECT_EQ(ramp->key(1).first, 1.0f);
 
     // A mappable param holding a map: shown as its source, never replaced by the number editor.
     // (Scatter's density is a port on the node from the start, ParamSpec::shownAsInput: with nothing
@@ -2597,17 +2644,17 @@ TEST(AppPanels, AttributeParamsSayWritesOrReads) {
     ASSERT_EQ(doc->setParam(curl, "clumpChannel", "lockId", true), "");
     // Wired after clumpLarge, clumpSmall clumps inside its clumps under a name of its own (issue
     // #115): nothing overwritten.
-    EXPECT_EQ(doc->paramOrDefault(small, "centersFrom"), "upstreamClump");
+    EXPECT_EQ(doc->paramOrDefault(small, "within"), "clumpId");
     EXPECT_EQ(doc->paramOrDefault(small, "clumpChannel"), "subClumpId");
     panel.showNode(small);
     EXPECT_EQ(panel.attributeNote("clumpChannel"), QString()) << panel.attributeNote("clumpChannel").toStdString();
     // Its own clumps under clumpLarge's name: a warning.
-    ASSERT_EQ(doc->setParam(small, "centersFrom", "pick", true), "");
+    ASSERT_EQ(doc->setParam(small, "within", "", true), "");
     ASSERT_EQ(doc->setParam(small, "clumpChannel", "clumpId", true), "");
 
     panel.showNode(small);
     EXPECT_EQ(panel.editorKind("clumpChannel"), "attributeWrites");
-    EXPECT_EQ(panel.editorKind("regionChannel"), "attributeReads");
+    EXPECT_EQ(panel.editorKind("within"), "attributeReads");
     EXPECT_TRUE(panel.attributeNote("clumpChannel").contains("overwrites clumpId from clumpLarge")) << panel.attributeNote("clumpChannel").toStdString();
     EXPECT_EQ(panel.shownValue("clumpChannel"), "clumpId");
     panel.showNode(curl);
@@ -3290,14 +3337,15 @@ TEST(AppPanels, ParamPanelGroupsFoldsShowWhenUnitsAndUpgrade) {
     EXPECT_NEAR(doc->paramOrDefault(other, "greys").get<double>(), 0.25, 1e-9) << "stored as the fraction";
     EXPECT_NEAR(panel.shownValue("greys").get<double>(), 0.25, 1e-9);
 
-    // showWhen chained: a Clump's clumpBy, count and size only with centersFrom pick, and of count
-    // and size only the one clumpBy picks. A link drawn into its centers sets centersFrom
-    // inputPoints; disconnecting leaves it (the dropdown decides, never the link).
+    // showWhen chained: of a Clump's count and size only the one clumpBy picks, and its retired
+    // centersFrom hidden. A link drawn into its centers sets clumpBy centers (count, size and
+    // randomness hidden with it); disconnecting it by hand sets clumpBy count (nothing linked to take
+    // them from, GraphEdit::disconnectByHand), and one undo brings back the link and clumpBy centers.
     std::string clump, centers;
     ASSERT_EQ(doc->addNode("Clump", 0.0f, 0.0f, &clump), "");
     ASSERT_EQ(doc->addNode("ToGuides", 0.0f, 0.0f, &centers), "");
     panel.showNode(clump);
-    EXPECT_TRUE(panel.rowShown("centersFrom"));
+    EXPECT_FALSE(panel.rowShown("centersFrom"));
     EXPECT_TRUE(panel.rowShown("clumpBy"));
     EXPECT_TRUE(panel.rowShown("count"));
     EXPECT_FALSE(panel.rowShown("size"));
@@ -3307,17 +3355,30 @@ TEST(AppPanels, ParamPanelGroupsFoldsShowWhenUnitsAndUpgrade) {
     EXPECT_FALSE(panel.rowShown("count"));
     EXPECT_TRUE(panel.rowShown("size"));
     ASSERT_EQ(doc->connectNodes(centers, "", clump, "centers"), "");
-    EXPECT_EQ(doc->paramOrDefault(clump, "centersFrom"), "inputPoints");
+    EXPECT_EQ(doc->paramOrDefault(clump, "clumpBy"), "centers");
     panel.rebuildNow();
-    EXPECT_FALSE(panel.rowShown("clumpBy"));
-    EXPECT_FALSE(panel.rowShown("size"));  // its clumpBy hidden: hidden too
+    EXPECT_TRUE(panel.rowShown("clumpBy"));
+    EXPECT_FALSE(panel.rowShown("size"));
     EXPECT_FALSE(panel.rowShown("randomness"));
     EXPECT_TRUE(panel.rowShown("strength"));
+    auto centersLinked = [&] {
+        for (const json& c : doc->graph()["connections"]) {
+            if (c.value("to", std::string()) == clump && c.value("input", std::string()) == "centers") return true;
+        }
+        return false;
+    };
+    ASSERT_TRUE(centersLinked());
     ASSERT_EQ(doc->disconnectInput(clump, "centers"), "");
-    EXPECT_EQ(doc->paramOrDefault(clump, "centersFrom"), "inputPoints");
+    EXPECT_FALSE(centersLinked());
+    EXPECT_EQ(doc->paramOrDefault(clump, "clumpBy"), "count");
     panel.rebuildNow();
+    EXPECT_TRUE(panel.rowShown("count"));
     EXPECT_FALSE(panel.rowShown("size"));
-    ASSERT_EQ(doc->setParam(clump, "centersFrom", "pick", true), "");
+    ASSERT_EQ(doc->undo(), "");
+    EXPECT_TRUE(centersLinked());
+    EXPECT_EQ(doc->paramOrDefault(clump, "clumpBy"), "centers");
+    ASSERT_EQ(doc->disconnectInput(clump, "centers"), "");
+    ASSERT_EQ(doc->setParam(clump, "clumpBy", "size", true), "");
     panel.rebuildNow();
     EXPECT_TRUE(panel.rowShown("size"));
     panel.showNode(other);
@@ -5117,6 +5178,12 @@ TEST(AppPanels, PropertiesTabsAreTheModesAndHoldRenderAndExport) {
     tabs->setCurrentIndex(static_cast<int>(AppShell::PropertiesTab::Cards));
     EXPECT_EQ(window.shell()->mode(), OverlayHost::Mode::Cards);
     EXPECT_TRUE(window.shell()->cardsPanel()->isVisibleTo(&window));
+    // Every host's Coverage error toggle (definitions' cards.coverage), off until asked.
+    auto* coverage = window.shell()->cardsPanel()->findChild<QAbstractButton*>(QStringLiteral("cardsCoverageButton"));
+    ASSERT_NE(coverage, nullptr);
+    EXPECT_TRUE(coverage->isCheckable());
+    EXPECT_FALSE(window.shell()->cardsPanel()->coverage());
+    EXPECT_FALSE(coverage->toolTip().isEmpty());
     tabs->setCurrentIndex(static_cast<int>(AppShell::PropertiesTab::Export));
     EXPECT_EQ(window.shell()->mode(), OverlayHost::Mode::Export);
     tabs->setCurrentIndex(static_cast<int>(AppShell::PropertiesTab::Material));

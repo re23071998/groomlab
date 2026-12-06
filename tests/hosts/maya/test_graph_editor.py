@@ -180,12 +180,16 @@ class GraphApiTest(unittest.TestCase):
         self.assertTrue(ge.shown_when(count, {"clumpBy": "count", "centersFrom": "inputPoints"}.get))  # unchained
         self.assertEqual(self.catalog.param_spec("Clump", "centersFrom")["choices"],
                          ["pick", "inputPoints", "inputCurves", "upstreamClump", "upstreamClumpCurves"])  # (issue #115)
+        self.assertEqual(self.catalog.param_spec("Clump", "clumpBy")["choices"], ["count", "size", "centers"])
+        self.assertIsNone(self.catalog.param_spec("Clump", "axisFrom"))
         self.assertIsNone(self.catalog.param_spec("Clump", "shapeFrom"))
         self.assertTrue(ge.shown_when(self.catalog.param_spec("Merge", "seamWidth"), {}.get))
-        # Noise's frequency per scene unit in either space (version 3: along the hair in strand space).
+        # Noise's frequency per scene unit in either space (version 3: along the hair in strand space),
+        # unitless counted per strand (frequencyPer strand: an old Noise upgraded, issue 164).
         frequency = self.catalog.param_spec("Noise", "frequency")
-        self.assertEqual(ge.unit_of(frequency, {"coherence": "world"}.get), "perLength")
-        self.assertEqual(ge.unit_of(frequency, {"coherence": "strand"}.get), "perLength")
+        self.assertEqual(ge.unit_of(frequency, {"coherence": "world", "frequencyPer": "unit"}.get), "perLength")
+        self.assertEqual(ge.unit_of(frequency, {"coherence": "strand", "frequencyPer": "unit"}.get), "perLength")
+        self.assertEqual(ge.unit_of(frequency, {"coherence": "strand", "frequencyPer": "strand"}.get), "")
         self.assertEqual(ge.unit_of(self.catalog.param_spec("Transform", "translate"), {}.get), "length")
         self.assertEqual(self.catalog.param_spec("Width", "randomness")["default"], 0.2)
         self.assertTrue(self.catalog.param_spec("Gravity", "strength")["mappable"])
@@ -799,6 +803,35 @@ class GraphApiTest(unittest.TestCase):
         cmds.undo()
         self.assertFalse(cmds.attributeQuery("ctl_amount", node=self.groom, exists=True))
         self.assertEqual(cmds.getAttr(self.groom + ".graph"), graph)
+
+    def test_centers_unlinked_by_hand_pick_their_own_again_in_one_undo(self):
+        # A Clump clumping by its centers: the user takes the link away (the editor's unlink, cut,
+        # delete), nothing is linked, so it picks its own again (clumpBy count, GraphEdit's
+        # disconnectByHand); one undo brings back both the link and clumpBy centers. A plain
+        # disconnect (scripts) changes no param.
+        model = gm.GraphModel.from_groom(self.groom, self.catalog)
+        model.add_node("Clump", name="clump")
+        model.insert_between("length", "width", "clump")
+        model.connect("guides", "clump", "centers", by_hand=True)
+        self.assertEqual(model.param("clump", "clumpBy"), "centers")
+        model.save(self.groom)
+        linked = groomlab.get_graph(self.groom)
+
+        model.disconnect("clump", "centers", by_hand=True)
+        self.assertEqual(model.param("clump", "clumpBy"), "count")
+        model.save(self.groom)
+        stored = groomlab.get_graph(self.groom)
+        self.assertNotIn("centers", [c["input"] for c in stored["connections"] if c["to"] == "clump"])
+        self.assertEqual(next(n for n in stored["nodes"] if n["name"] == "clump")["params"]["clumpBy"], "count")
+
+        cmds.undo()
+        self.assertEqual(groomlab.get_graph(self.groom), linked)
+        again = gm.GraphModel.from_groom(self.groom, self.catalog)
+        self.assertEqual(again.param("clump", "clumpBy"), "centers")
+        self.assertIn({"from": "guides", "to": "clump", "input": "centers"}, again.connections)
+
+        again.disconnect("clump", "centers")
+        self.assertEqual(again.param("clump", "clumpBy"), "centers")
 
     def test_undo_restores_the_graph_the_editor_reloads(self):
         # An editor edit is model edits then save() (GraphEditor.apply): one undo step. After

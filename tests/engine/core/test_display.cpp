@@ -1300,6 +1300,47 @@ TEST(Display, LitLinesTakeTheStrandsOwnColors) {
     }
 }
 
+// FeatherColor's underside rides beside the lit strands' colors (StrandColors::writeUnder: the
+// hosts' second stream), its color and mix per point, and keys them; without one, none.
+TEST(Display, LitLinesCarryTheUndersideBesideTheirColors) {
+    auto strands = std::make_shared<StrandSet>();
+    for (int i = 0; i < 4; ++i) {
+        strands->addStrand(10 + i, test::straightCurve({0.1f * static_cast<float>(i), 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, 3));
+    }
+    for (int k = 0; k < 3; ++k) strands->addStrandChannel(kColorChannels[k], 0.2f + 0.1f * static_cast<float>(k));
+    const auto plainColors = strandLookColors(std::make_shared<StrandSet>(*strands));
+    EXPECT_FALSE(plainColors);  // one color, nothing per point: no stream
+    std::array<std::vector<float>*, 4> under{};
+    for (std::size_t k = 0; k < 4; ++k) {
+        under[k] = &strands->addPointChannel(k < 3 ? kUnderColorChannels[k] : kUnderMixChannel, 0.0f);
+        for (std::size_t p = 0; p < under[k]->size(); ++p) (*under[k])[p] = static_cast<float>(p % 5) * 0.1f + 0.01f * static_cast<float>(k);
+    }
+    const auto colors = strandLookColors(strands);
+    ASSERT_TRUE(colors);  // kept for the underside, though the colors do not vary
+    ASSERT_TRUE(colors->hasUnder());
+    std::vector<float> rgba(colors->vertexCount() * 4, -1.0f);
+    colors->writeUnder(rgba.data());
+    for (std::size_t p = 0; p < colors->vertexCount(); ++p) {
+        for (std::size_t k = 0; k < 4; ++k) ASSERT_EQ(rgba[p * 4 + k], (*under[k])[p]) << p;
+    }
+    // A run of strands alone, into an array that starts at its first.
+    std::vector<float> part(colors->vertexCount() * 4, -1.0f);
+    colors->writeUnder(part.data(), 1, 3);
+    for (std::size_t p = strands->strandBegin(1); p < strands->strandBegin(3); ++p) {
+        const std::size_t at = (p - strands->strandBegin(1)) * 4;
+        for (std::size_t k = 0; k < 4; ++k) ASSERT_EQ(part[at + k], (*under[k])[p]) << p;
+    }
+    // Another underside, another key.
+    auto other = std::make_shared<StrandSet>(*strands);
+    (*other->mutablePointChannel(kUnderMixChannel))[0] = 0.9f;
+    EXPECT_NE(strandLookColors(other)->key, colors->key);
+    // Three of the four channels: no underside.
+    auto partial = std::make_shared<StrandSet>(*strands);
+    partial->removePointChannel(kUnderMixChannel);
+    const auto without = strandLookColors(partial);
+    EXPECT_TRUE(!without || !without->hasUnder());
+}
+
 // Flat ribbons in the solid color take the plain lines' one color (the groom's: s.hairColor) on
 // every strand, not the fallback strand color, and a new color builds them again.
 TEST(Display, FlatRibbonsInTheSolidColorTakeTheLinesColor) {
@@ -1749,6 +1790,45 @@ TEST(Display, HiddenGroupsAndHiddenGuidesAreNotDrawn) {
     EXPECT_EQ(drawn(""), 5 * perGuide);
     EXPECT_EQ(drawn("bangs"), 2 * perGuide);
     EXPECT_EQ(drawn("bangs nape"), 0u);
+}
+
+TEST(Display, ScalesFollowAWidthEditThatKeepsThePoints) {
+    // Issue 165: a scale's breadth is its strand's root width, though not scaled by width as an
+    // instance is (scaleByWidth): a Width edit (a value, a painted map picked) keeps every point
+    // (StrandChanges::pointsKept), and the scales must still be built again, as wide as the width.
+    auto graph = [](const std::string& width) {
+        return std::string(R"({"version": 1, "nodes": [
+            {"name": "scalp", "type": "Scalp"},
+            {"name": "scatter", "type": "Scatter", "params": {"density": 40.0, "length": 0.3}},
+            {"name": "width", "type": "Width", "params": {"width": )") + width + R"(}},
+            {"name": "scales", "type": "Scales"},
+            {"name": "output", "type": "Output"}],
+          "connections": [
+            {"from": "scalp", "to": "scatter", "input": "scalp"},
+            {"from": "scatter", "to": "width", "input": "strands"},
+            {"from": "width", "to": "scales", "input": "strands"},
+            {"from": "scales", "to": "output", "input": "strands"}],
+          "output": "output"})";
+    };
+    GroomData data;
+    data.scalp = test::makeSphere(16, 32, 1.0f);
+    data.graphJson = graph("0.05");
+    GroomSession session(data);
+    DisplaySettings settings;
+    DisplayBuilder builder;
+    const ViewResult& first = session.evaluate(ViewRequest{});
+    ASSERT_TRUE(first.strands && first.strands->instances()) << (first.errors.empty() ? "" : first.errors.front());
+    const DisplayFrame& shown = builder.update(DisplayInputs::fromView(first), settings);
+    ASSERT_TRUE(shown.item(DisplayItemId::Scales).geometry && shown.item(DisplayItemId::Scales).shown);
+    const auto before = shown.item(DisplayItemId::Scales).geometry;
+    const std::vector<float> positions = before->positions;
+    session.setGraphJson(graph("0.1"));
+    const ViewResult& wider = session.evaluate(ViewRequest{});
+    ASSERT_TRUE(wider.strands);
+    const DisplayFrame& again = builder.update(DisplayInputs::fromView(wider), settings);
+    EXPECT_TRUE(again.item(DisplayItemId::Scales).rebuilt);
+    ASSERT_TRUE(again.item(DisplayItemId::Scales).geometry);
+    EXPECT_NE(again.item(DisplayItemId::Scales).geometry->positions, positions);
 }
 
 }  // namespace

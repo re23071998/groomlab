@@ -56,7 +56,8 @@ The **Groom Tools** (first item in the menu; `groomlab.ui.palette.show(tab=...)`
 grooming hub, docked beside the viewport. One model on every tab: **pick a tool, pick what it
 works on in the list right under the tool grid, set the tool in its card under the list.**
 
-- **At the top** (the whole panel scrolls): the header, the tabs and the tool grid. The
+- **At the top** (the whole panel scrolls: the wheel, the scroll bar, or Alt + middle drag as in
+  Maya's Attribute Editor, which works on the node params panel too): the header, the tabs and the tool grid. The
   header picks what the tools work on: the groom (the selected one, or one picked to stay on it),
   its eyes (the hair, the guides), a Graph Editor button and a **...** menu (Create Groom from
   Selection, Theme). With no groom to work on, a **Start a groom** card takes the panel's place:
@@ -372,7 +373,8 @@ gets more clumps of the same size than a head, not the same number stretched ove
 | Hair | `hair_basics` | The chain every groom builds on: Scatter, Interpolate, Clump (picking its own centers by `size`), a little Noise, HairColor, Width, Resample |
 | Hair | `cinematic_hair` | The hero showcase: big locks and finer clumps inside them (two Clump levels picking their own centers by `size`, the strands waved by a Noise before each Clump: `lockWave`, `clumpWave`), restrained noise, frizz on a few strands near the tips (a Noise named `frizzNoise`), a few flyaways, uneven lengths and widths, color variation |
 | Hair | `curly` | Ringlets: small clumps curled together by Curl with `coherence` `clump`, a little frizz, the segments curls need |
-| Braids | `braids_basic` | Basic braids along paths you draw (the braids group): three-strand braids gathered from around each path's start, a hair tie near the end and a tuft below it, the hair in each section gathered into small locks by a Clump after the Braid (`centersFrom` `upstreamClump` by `braidSection`, exposed as `lockStrength`), a little frizz. First in the Braids menu |
+| Hair | `coily` | Tight 4C coils: small clumps coiled together by Curl with `coherence` `clump`, each strand coiling on its own near the root (`lockAt`), coils changing hand (`switchbacks`) and strands skipping a turn (`skips`), frizz on many strands |
+| Braids | `braids_basic` | Basic braids along paths you draw (the braids group): three-strand braids gathered from around each path's start, a hair tie near the end and a tuft below it, the hair in each section gathered into small locks by a Clump after the Braid (`within` `braidSection`, exposed as `lockStrength`), a little frizz. First in the Braids menu |
 | Braids | `braids` | Box braids with no curves to draw: the Braid node picks its own paths, one per 2.6 cm of scalp (`region`, exposed as `braidSpacing`), every strand into the nearest, woven to a sealed end (`end` bound) |
 | Braids | `braids_beaded` | Box braids with beads and cuffs near the tips: the Braid's `ties` tighten it (`cinch`) and its `ties` output feeds an Instance node's `along` input, the built-in `groomlab:bead` and `groomlab:cuff` round each tie (`fitWidth`) |
 | Braids | `braids_curly_ends` | Box braids tied off near the end (`groomlab:hairTie`), the ends curling: a Curl's `radius` mapped by the Braid's per-point `braidTail` |

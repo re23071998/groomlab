@@ -32,6 +32,7 @@
 #include "groomlab/graph_io.h"
 #include "groomlab/groom.h"
 #include "groomlab/noise.h"
+#include "groomlab/shared/groom_math.h"
 #include "groomlab/operator_state.h"
 #include "groomlab/operators.h"
 #include "groomlab/point_index.h"
@@ -257,6 +258,117 @@ TEST(Ramp, AHandlesLengthHoldsItsSlopeFurtherOrTurnsSooner) {
     EXPECT_NE(text.find(",0.3333"), std::string::npos) << text;  // (both lengths written: the six-number form)
     EXPECT_EQ(rampFromJson(text), longer);
     EXPECT_EQ(rampToJson(same), "[[0.0,0.0,0.0],[1.0,1.0]]");  // (default lengths: the short form)
+}
+
+TEST(Ramp, AHandlesBezierFromItsTableIsTheHalvingsToTheBit) {
+    // Issue 163: rampBezierU on the CPU walks a table of the first halvings' x (made of the same
+    // sums at the same u) and halves the rest: the very parameter the plain halving finds, for any
+    // handles (each span its own table, more spans than a thread keeps) and any f, NaN included.
+    auto halved = [](float f, float x1, float x2) {
+        float lo = 0.0f, hi = 1.0f;
+        for (std::uint32_t i = 0; i < shared::kRampBezierSteps; ++i) {
+            const float u = 0.5f * (lo + hi);
+            if (shared::rampBezierX(u, x1, x2) < f) {
+                lo = u;
+            } else {
+                hi = u;
+            }
+        }
+        return 0.5f * (lo + hi);
+    };
+    std::uint32_t state = 12345u;
+    auto next = [&] {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<float>(state >> 8) / 16777216.0f;
+    };
+    for (int span = 0; span < 24; ++span) {
+        const float x1 = next(), x2 = 1.0f - next() * (1.0f - x1);
+        for (int k = 0; k < 4000; ++k) {
+            const float f = k < 3990 ? next() : std::array<float, 10>{0.0f, 1.0f, -0.5f, 1.5f, 1e-9f, 1.0f - 1e-7f, 0.5f,
+                                                                          std::nanf(""), 0.25f, 0.75f}[k - 3990];
+            const float a = shared::rampBezierU(f, x1, x2), b = halved(f, x1, x2);
+            ASSERT_EQ(std::memcmp(&a, &b, sizeof a), 0) << "span " << span << " f " << f;
+        }
+    }
+}
+
+TEST(Ramp, EditorsKeepAnEndAtZeroAndOneWithTheCurveUnchanged) {
+    // The curve editors' ends: withEnds() adds a key at 0 and at 1 where a ramp has none, the
+    // curve the same over 0..1 (smooth or straight, handles or not).
+    const auto sameCurve = [](const Ramp& a, const Ramp& b) {
+        for (int i = 0; i <= 200; ++i) {
+            const float t = i / 200.0f;
+            EXPECT_NEAR(a(t), b(t), 1e-5f) << t;
+        }
+    };
+    const auto fromJson = [](const char* text) { return rampFromJson(text); };
+    for (const char* text : {"[[0, 1], [0.2, 0]]", "[[0.3, 0.2], [0.6, 1], [0.8, 0.4]]", "[[0.25, 0.5], [0.75, 0.1]]",
+                             "[[0.2, 0], [0.5, 1, 2, -1], [0.9, 0.3, 0.5, 0.5, 0.2, 0.7]]", "[[0.1, 0.5, 3], [1, 1]]",
+                             R"({"keys": [[0.2, 0], [0.7, 1]], "linear": true})", "[[0, 0.5], [0.5, 0.5], [0.7, 0.5]]",
+                             "[[0, 0], [0.5, 1], [1, 0.2]]"}) {
+        const Ramp ramp = fromJson(text);
+        const Ramp ends = ramp.withEnds();
+        EXPECT_TRUE(ends.hasEnds()) << text;
+        EXPECT_EQ(ends.straight, ramp.straight) << text;
+        sameCurve(ends, ramp);
+        EXPECT_EQ(ends.withEnds(), ends) << text;  // (once is enough)
+    }
+    // A ramp with its ends already is itself; a key added at an end holds the value there.
+    const Ramp full = fromJson("[[0, 0], [0.5, 1], [1, 0.2]]");
+    EXPECT_EQ(full.withEnds(), full);
+    const Ramp cut = fromJson("[[0, 1], [0.2, 0]]").withEnds();  // (a core default: no key at 1)
+    ASSERT_EQ(cut.keys.size(), 3u);
+    EXPECT_EQ(cut.keys[2], std::make_pair(1.0f, 0.0f));
+    // The key beside the new end: flat toward it, its slope on the other side the one it had.
+    EXPECT_TRUE(cut.handle(1).set);
+    EXPECT_NEAR(cut.tangentIn(1), -5.0f, 1e-4f);
+    EXPECT_EQ(cut.tangentOut(1), 0.0f);
+    EXPECT_FALSE(cut.handle(0).set);
+    EXPECT_FALSE(cut.handle(2).set);
+    // A flat key beside a new end needs no handle (its automatic slope is the same).
+    const Ramp flat = fromJson("[[0, 0.5], [0.5, 0.5], [0.7, 0.5]]").withEnds();
+    EXPECT_FALSE(flat.hasHandles());
+    // One key (a constant), or none: two ends at its value.
+    EXPECT_EQ(rampToJson(fromJson("[[0, 0.5]]").withEnds()), "[[0.0,0.5],[1.0,0.5]]");
+    EXPECT_EQ(fromJson("[[0.4, 0.3]]").withEnds(), (Ramp{{0.0f, 0.3f}, {1.0f, 0.3f}}));
+    EXPECT_EQ(Ramp{}.withEnds(), Ramp::linear(1.0f, 1.0f));
+    // Keys past 0..1 dropped, the ends at the values the ramp had there.
+    const Ramp past = Ramp{{-0.5f, 0.0f}, {0.5f, 1.0f}, {1.5f, 0.0f}};
+    const Ramp clipped = past.withEnds();
+    ASSERT_EQ(clipped.keys.size(), 3u);
+    EXPECT_FLOAT_EQ(clipped.keys[0].second, past(0.0f));
+    EXPECT_FLOAT_EQ(clipped.keys[2].second, past(1.0f));
+    // Read from a file, a ramp is as saved: an end off 0 or 1 holds its value past it.
+    EXPECT_EQ(fromJson("[[0, 1], [0.2, 0]]").keys.size(), 2u);
+
+    // Editing: a key added between the ends (never past one, even at 0 or 1); an end never removed.
+    Ramp edit = fromJson("[[0, 0], [1, 1]]");
+    EXPECT_EQ(edit.addKey(0.5f, 0.2f), 1u);
+    EXPECT_EQ(edit.addKey(0.0f, 0.4f), 1u);  // (at 0: after the end there)
+    EXPECT_EQ(edit.addKey(1.0f, 0.6f), 3u);  // (at 1: before the end there)
+    EXPECT_EQ(edit.addKey(2.0f, 0.6f), 4u);  // (past 1: at 1, before the end)
+    ASSERT_EQ(edit.keys.size(), 6u);
+    EXPECT_EQ(edit.keys.front(), std::make_pair(0.0f, 0.0f));
+    EXPECT_EQ(edit.keys.back(), std::make_pair(1.0f, 1.0f));
+    EXPECT_TRUE(edit.isEnd(0));
+    EXPECT_TRUE(edit.isEnd(5));
+    EXPECT_FALSE(edit.isEnd(2));
+    EXPECT_FALSE(edit.removeKey(0));
+    EXPECT_FALSE(edit.removeKey(5));
+    EXPECT_FALSE(edit.removeKey(6));
+    EXPECT_TRUE(edit.removeKey(1));
+    EXPECT_EQ(edit.keys.size(), 5u);
+    // Handles stay with their keys when keys come and go.
+    Ramp handled = fromJson("[[0, 0], [0.5, 1, 2, 0], [1, 1]]");
+    EXPECT_EQ(handled.addKey(0.25f, 0.5f), 1u);
+    EXPECT_FALSE(handled.handle(1).set);
+    EXPECT_EQ(handled.handle(2), (RampHandle{true, 2.0f, 0.0f}));
+    EXPECT_TRUE(handled.removeKey(2));
+    EXPECT_FALSE(handled.hasHandles());
+    EXPECT_TRUE(handled.handles.empty());
+    Ramp two = Ramp::linear(0.0f, 1.0f);
+    EXPECT_FALSE(two.removeKey(0));
+    EXPECT_FALSE(two.removeKey(1));
 }
 
 TEST(PointIndex, MatchesBruteForce) {
@@ -966,6 +1078,248 @@ TEST(Clump, FitLaysEachStrandAlongItsCenterTipToTipAndExtendByItsOwnLength) {
     }
 }
 
+TEST(Clump, PastAShorterCentersTipStrandsGoOnAsTheCenterTurned) {
+    // Issue #170: a strand longer than its center (keepLength, or pastTip extend) goes on past the
+    // center's tip as the center turned toward it (version 5), not straight on along its last
+    // segment (version 4). Centers of known shape, each a strand rooted on it 1.6 times as long,
+    // pulled onto it all along: a straight center stays straight, an arc goes on round its circle,
+    // a coil goes on coiling (curvature and twist), a gentle wave and a steep one (sharp crests,
+    // straight flanks) go on waving in phase. Each point past the tip is measured against the shape
+    // itself carried on to the same arc length (beside how far the strand lies off it before the
+    // tip: the center's samples' chords), and the strand turns no more where the continuation
+    // begins than it does before.
+    constexpr float kPi = 3.14159265f;
+    struct Shape {
+        const char* name;
+        std::function<Vec3f(float)> at;  // the shape by a parameter 0-1 over 1.6 times the center
+        float size;                      // how far off past the tip it may lie, beyond its error before
+    };
+    const float r = 0.5f;                                 // the arc's radius
+    const float coilR = 0.1f, pitch = 0.15f;              // the coil's (about 4 turns on the center)
+    const float waveLength = 0.45f;                       // the waves' (about 3 on the center)
+    auto wave = [&](float height) {
+        return [=](float t) { const float y = 1.6f * 1.4f * t; return Vec3f(height * std::sin(2.0f * kPi * y / waveLength), y, 0.0f); };
+    };
+    const std::vector<Shape> shapes = {
+        {"straight", [](float t) { return Vec3f(0.0f, 1.6f * t, 0.0f); }, 0.002f},
+        {"arc", [&](float t) { const float a = 1.6f * 1.2f * t / r; return Vec3f(r - r * std::cos(a), r * std::sin(a), 0.0f); }, 0.005f},
+        {"coil", [&](float t) {
+             const float a = 1.6f * 4.0f * 2.0f * kPi * t;
+             return Vec3f(coilR * std::cos(a) - coilR, pitch * a / (2.0f * kPi), coilR * std::sin(a));
+         }, 0.2f * coilR},
+        {"wave", wave(0.05f), 0.2f * 0.05f},
+        {"steep wave", wave(0.12f), 0.2f * 0.12f},
+    };
+    for (const Shape& shape : shapes) {
+        // The shape densely, its arc lengths: the reference, and the center its first 1/1.6 of it.
+        constexpr int kFine = 20000;
+        std::vector<Vec3f> fine(kFine + 1);
+        std::vector<float> fineArc(kFine + 1, 0.0f);
+        for (int k = 0; k <= kFine; ++k) {
+            fine[k] = shape.at(static_cast<float>(k) / kFine);
+            if (k > 0) fineArc[k] = fineArc[k - 1] + (fine[k] - fine[k - 1]).length();
+        }
+        auto atArc = [&](float s) {
+            const auto it = std::lower_bound(fineArc.begin(), fineArc.end(), s);
+            const std::size_t k = std::clamp<std::size_t>(static_cast<std::size_t>(it - fineArc.begin()), 1, kFine);
+            const float span = fineArc[k] - fineArc[k - 1];
+            const float f = span > 0.0f ? std::clamp((s - fineArc[k - 1]) / span, 0.0f, 1.0f) : 0.0f;
+            return fine[k - 1] + (fine[k] - fine[k - 1]) * f;
+        };
+        std::vector<Vec3f> center;
+        for (int k = 0; k * 16 <= kFine * 10 / 16; ++k) center.push_back(fine[k * 16]);  // (1/1.6 of it, 782 points)
+        const float centerLength = arcLength(center.data(), center.size());
+        const float strandLength = fineArc[kFine] * 0.98f;
+        auto centers = std::make_shared<GuideSet>();
+        centers->add(1, center);
+        auto strands = std::make_shared<StrandSet>();
+        strands->addStrand(1, test::straightCurve({0, 0, 0}, {0, strandLength, 0}, 240));
+        for (const bool keepLength : {true, false}) {
+            for (const int version : {5, 4}) {
+                auto clump = OperatorRegistry::instance().create(op::kClump);
+                clump->setNodeVersion(version);
+                clump->params().set("packing", 0.0);  // (onto the axis itself: no lock's thickness)
+                clump->params().set("strength", 1.0);
+                clump->params().set("profile", Ramp::constant(1.0f));
+                clump->params().set("clumpBy", std::string("centers"));
+                clump->params().set("keepLength", keepLength);
+                clump->params().set("pastTip", std::string("extend"));
+                EvalContext ctx;
+                const StrandsPtr out = valueAs<StrandsPtr>(clump->evaluate(ctx, {Value(StrandsPtr(strands)), Value(GuidesPtr(centers))}));
+                ASSERT_TRUE(out);
+                const Vec3f* p = out->strandPoints(0);
+                const std::size_t n = out->strandPointCount(0);
+                // Off the shape carried on (at each point's own length along the strand), past the
+                // tip and before it; the turning between segments, before the tip and across it.
+                float worstPast = 0.0f, worstBefore = 0.0f, turnBefore = 0.0f, turnAcross = 0.0f;
+                float arc = 0.0f;
+                for (std::size_t i = 1; i < n; ++i) {
+                    arc += (p[i] - p[i - 1]).length();
+                    const float off = (p[i] - atArc(arc)).length();
+                    (arc > centerLength ? worstPast : worstBefore) = std::max(arc > centerLength ? worstPast : worstBefore, off);
+                    if (i + 1 < n) {
+                        const Vec3f a = (p[i] - p[i - 1]).normalized(), b = (p[i + 1] - p[i]).normalized();
+                        const float turn = std::acos(std::clamp(a.dot(b), -1.0f, 1.0f));
+                        if (arc > 0.6f * centerLength && arc < 0.95f * centerLength) turnBefore = std::max(turnBefore, turn);
+                        if (arc > 0.95f * centerLength && arc < 1.1f * centerLength) turnAcross = std::max(turnAcross, turn);
+                    }
+                }
+                const std::string what = std::string(shape.name) + (keepLength ? " keepLength" : " extend") + " v" + std::to_string(version);
+                std::printf("[ clump  ] past the tip, %s: %.4f off the shape past it (%.4f before), turning %.2f/%.2f degrees "
+                            "across/before\n",
+                            what.c_str(), worstPast, worstBefore, turnAcross * 57.29578f, turnBefore * 57.29578f);
+                EXPECT_LT(worstBefore, 0.025f) << what << ": on the center (its samples' chords)";
+                if (version == 4) {
+                    // Straight on past the tip: off any shape that turns.
+                    if (std::string(shape.name) != "straight") EXPECT_GT(worstPast, 0.05f) << what;
+                    continue;
+                }
+                // Carried on for half again the center's length (a few turns and waves): the coil and
+                // the waves within a fifth of the coil's radius and of the wave's height more than
+                // before the tip.
+                EXPECT_LT(worstPast, worstBefore + shape.size) << what << ": on as the center turned";
+                EXPECT_LT(turnAcross, 1.5f * turnBefore + 0.01f) << what << ": no kink where it begins";
+            }
+        }
+    }
+}
+
+TEST(Clump, TipContinuityTakesAShareOfTheTurningAndIsReadPerStrand) {
+    // tipContinuity (version 5): past a shorter coiled center's tip, 1 carries on all of its bend
+    // (coiling on), 0 none (straight on, the bits of version 4), 0.5 half of it (a looser coil). Mapped
+    // (a strand channel of 0 and 1), each strand takes its own share: the bits of that constant.
+    constexpr float kPi = 3.14159265f;
+    std::vector<Vec3f> center;
+    for (int k = 0; k <= 400; ++k) {
+        const float a = 3.0f * 2.0f * kPi * static_cast<float>(k) / 400.0f;  // (three turns)
+        center.push_back(Vec3f(0.1f * std::cos(a) - 0.1f, 0.15f * a / (2.0f * kPi), 0.1f * std::sin(a)));
+    }
+    auto centers = std::make_shared<GuideSet>();
+    centers->add(1, center);
+    auto strands = std::make_shared<StrandSet>();
+    const float centerLength = arcLength(center.data(), center.size());
+    for (StrandId id : {StrandId{1}, StrandId{2}}) strands->addStrand(id, test::straightCurve({0, 0, 0}, {0, 1.6f * centerLength, 0}, 200));
+    strands->addStrandChannel("share", 0.0f) = {0.0f, 1.0f};
+    auto run = [&](int version, const ParamValue& continuity) {
+        auto clump = OperatorRegistry::instance().create(op::kClump);
+        clump->setNodeVersion(version);
+        clump->params().set("packing", 0.0);
+        clump->params().set("strength", 1.0);
+        clump->params().set("profile", Ramp::constant(1.0f));
+        clump->params().set("clumpBy", std::string("centers"));
+        clump->params().set("tipContinuity", continuity);
+        EvalContext ctx;
+        return valueAs<StrandsPtr>(clump->evaluate(ctx, {Value(StrandsPtr(strands)), Value(GuidesPtr(centers))}));
+    };
+    // Turning (radians a unit of length) past the center's tip.
+    auto turningPast = [&](const StrandsPtr& out, std::size_t s) {
+        const Vec3f* p = out->strandPoints(s);
+        const std::size_t n = out->strandPointCount(s);
+        float arc = 0.0f, total = 0.0f, length = 0.0f;
+        for (std::size_t i = 1; i + 1 < n; ++i) {
+            arc += (p[i] - p[i - 1]).length();
+            if (arc < centerLength * 1.05f) continue;
+            const Vec3f a = (p[i] - p[i - 1]).normalized(), b = (p[i + 1] - p[i]).normalized();
+            total += std::acos(std::clamp(a.dot(b), -1.0f, 1.0f));
+            length += (p[i] - p[i - 1]).length();
+        }
+        return length > 0.0f ? total / length : 0.0f;
+    };
+    const StrandsPtr none = run(5, 0.0), half = run(5, 0.5), all = run(5, 1.0), before = run(4, 1.0);
+    ASSERT_TRUE(none && half && all && before);
+    EXPECT_EQ(none->positions(), before->positions()) << "0: straight on, as version 4";
+    const float t0 = turningPast(none, 0), tHalf = turningPast(half, 0), t1 = turningPast(all, 0);
+    std::printf("[ clump  ] tipContinuity 0 / 0.5 / 1: past the tip %.2f / %.2f / %.2f radians a unit\n", t0, tHalf, t1);
+    EXPECT_LT(t0, 0.05f);
+    EXPECT_GT(t1, 8.0f) << "coiling on (the coil turns 9.5 a unit)";
+    EXPECT_NEAR(tHalf, 0.5f * t1, 0.15f * t1) << "half the turning";
+    MapRef share;
+    share.source = MapRef::Source::Attribute;
+    share.name = "share";
+    const StrandsPtr mapped = run(5, share);
+    ASSERT_TRUE(mapped);
+    const std::size_t n = mapped->strandPointCount(0);
+    for (std::size_t i = 0; i < n; ++i) {
+        EXPECT_EQ(mapped->strandPoints(0)[i], none->strandPoints(0)[i]) << "strand 0 (share 0), point " << i;
+        EXPECT_EQ(mapped->strandPoints(1)[i], all->strandPoints(1)[i]) << "strand 1 (share 1), point " << i;
+    }
+}
+
+TEST(Clump, KeepingLengthPastAShortenedPullStrandsGoOnAsThePullTurned) {
+    // Issue #170: a pull blends the strand's own shape into its center's by the profile; where the
+    // two run different ways the blend is shorter than the strand, and keepLength's walk along it
+    // runs past its end. Version 4 went on straight there; version 5 goes on as the pulled shape
+    // bent toward its end. A straight strand pulled (profile 0 at the root to 1 at the tip) onto a
+    // longer center winding away from it, a wave and a coil (the blend of a straight way and a winding
+    // one is shorter than either). Past the pulled shape's end the strand
+    // turns about as much a unit of length as it did just before, and no more where it begins.
+    constexpr float kPi = 3.14159265f;
+    struct Shape {
+        const char* name;
+        std::function<Vec3f(float)> at;  // the center by arc-ish parameter 0-1 (3 long)
+    };
+    const std::vector<Shape> shapes = {
+        {"wave", [&](float t) { const float y = 3.0f * t; return Vec3f(0.08f * std::sin(2.0f * kPi * y / 0.45f), y, 0.0f); }},
+        {"coil", [&](float t) {
+             const float a = 3.0f * t / 0.18f;  // (radius 0.1, pitch 0.15 a turn: about 0.18 a radian)
+             return Vec3f(0.1f * std::cos(a) - 0.1f, 0.15f * a / (2.0f * kPi), 0.1f * std::sin(a));
+         }},
+    };
+    for (const Shape& shape : shapes) {
+        std::vector<Vec3f> center;
+        for (int k = 0; k <= 600; ++k) center.push_back(shape.at(static_cast<float>(k) / 600.0f));
+        auto centers = std::make_shared<GuideSet>();
+        centers->add(1, center);
+        auto strands = std::make_shared<StrandSet>();
+        strands->addStrand(1, test::straightCurve({0, 0, 0}, {0, 1.4f, 0.4f}, 120));
+        const float length = arcLength(strands->strandPoints(0), strands->strandPointCount(0));
+        float tipTurn[2] = {0.0f, 0.0f};
+        for (const int version : {5, 4}) {
+            auto clump = OperatorRegistry::instance().create(op::kClump);
+            clump->setNodeVersion(version);
+            clump->params().set("packing", 0.0);
+            clump->params().set("strength", 1.0);
+            clump->params().set("profile", Ramp::linear(0.0f, 1.0f));
+            clump->params().set("clumpBy", std::string("centers"));
+            clump->params().set("keepLength", true);
+            EvalContext ctx;
+            const StrandsPtr out = valueAs<StrandsPtr>(clump->evaluate(ctx, {Value(StrandsPtr(strands)), Value(GuidesPtr(centers))}));
+            ASSERT_TRUE(out);
+            const Vec3f* p = out->strandPoints(0);
+            const std::size_t n = out->strandPointCount(0);
+            // Turning a unit of length over a share of the strand; the most at one joint.
+            auto turning = [&](float lo, float hi, float& most) {
+                float total = 0.0f, length = 0.0f, arc = 0.0f;
+                const float all = arcLength(p, n);
+                most = 0.0f;
+                for (std::size_t i = 1; i + 1 < n; ++i) {
+                    arc += (p[i] - p[i - 1]).length();
+                    if (arc < lo * all || arc > hi * all) continue;
+                    const Vec3f a = (p[i] - p[i - 1]).normalized(), b = (p[i + 1] - p[i]).normalized();
+                    const float turn = std::acos(std::clamp(a.dot(b), -1.0f, 1.0f));
+                    total += turn;
+                    most = std::max(most, turn);
+                    length += (p[i] - p[i - 1]).length();
+                }
+                return length > 0.0f ? total / length : 0.0f;
+            };
+            float mostBefore = 0.0f, mostTip = 0.0f;
+            const float before = turning(0.6f, 0.8f, mostBefore), tip = turning(0.88f, 1.0f, mostTip);
+            tipTurn[version == 5 ? 0 : 1] = tip / before;
+            const std::string what = std::string(shape.name) + " v" + std::to_string(version);
+            std::printf("[ clump  ] keepLength past a shortened pull, %s: %.2f/%.2f radians a unit tip/before, most %.2f/%.2f "
+                        "degrees, %.4f long (strand %.4f)\n",
+                        what.c_str(), tip, before, mostTip * 57.29578f, mostBefore * 57.29578f, arcLength(p, n), length);
+            EXPECT_NEAR(arcLength(p, n), length, 1e-3f) << what << ": its length kept";
+            if (version == 5) {
+                EXPECT_GT(tip, 0.6f * before) << what << ": on as the pull turned";
+                EXPECT_LT(mostTip, 1.5f * mostBefore + 0.01f) << what << ": no kink";
+            }
+        }
+        EXPECT_LT(tipTurn[1], 0.25f) << shape.name << ": version 4 went on straight";
+    }
+}
+
 TEST(Clump, OwnCentersAreKeptAcrossAStrengthTweakAndTheSameOnOneThread) {
     // A Clump picking its own centers (no centers input), by count and by size on a scalp (the
     // darts thrown on it): a strength tweak keeps the same centers (its pick is kept, keyed on
@@ -1292,6 +1646,12 @@ TEST(Clump, ScatteredPointsAsCentersPlaceClumpsTheStrandsShape) {
     EXPECT_GT(single.clumps, centers->strandCount() * 3 / 4);
     EXPECT_LT(single.worstLength, 0.1f);
     lg.g.node(clump).params().set("centersFrom", std::string("inputCurves"));
+    // Points shape no clump: version 4 places them and each follows the hair (as inputPoints);
+    // a Clump saved before version 4 has no curves to follow.
+    const Look spotted = look(lg.eval(clump));
+    EXPECT_TRUE(spotted.allClumped);
+    EXPECT_LT(spotted.worstLength, 0.1f);
+    lg.g.node(clump).setNodeVersion(3);
     EXPECT_FALSE(look(lg.eval(clump)).allClumped) << "no curves to follow";
 }
 
@@ -7523,20 +7883,23 @@ TEST(Clump, WithoutCentersPicksItsOwn) {
     lg.g.node(fed).params().set("packing", 0.0);  // (onto the axis itself: no lock's thickness)
     lg.g.connect(guides, fed, 1);
     lg.g.node(fed).params().set("centersFrom", std::string("inputPoints"));
+    lg.g.node(fed).setNodeVersion(3);  // (the length kept as the version 1 node keeps it: version 4 walks along the pull)
     const StrandsPtr same = lg.eval(fed);
     EXPECT_EQ(maxDisplacement(*same, *evenOut), 0.0f);
     EXPECT_EQ(*same->strandChannel("clumpId"), *ids);
     lg.g.node(clump).setNodeVersion(2);
-    // centersFrom decides, never the link: pick ignores linked centers (a note says how to use
-    // them), and an input mode with nothing linked clumps nothing (a note says what to change).
+    // centersFrom decides, never the link: a Clump saved before version 4 picking leaves linked
+    // centers (a note says how to use them), and an input mode with nothing linked clumps nothing
+    // (a note says what to change).
     lg.g.node(clump).params().set("count", std::int64_t{5});
     lg.g.node(fed).params() = lg.g.node(clump).params();  // centersFrom pick, as the clump's
+    lg.g.node(fed).setNodeVersion(2);  // (version 4 shapes its clumps by linked centers)
     EXPECT_EQ(lg.eval(fed)->contentHash(), lg.eval(clump)->contentHash());
     const auto noteOf = [&](NodeId node) {
         const auto it = lg.g.lastNotes().find(node);
         return it == lg.g.lastNotes().end() ? std::string() : it->second;
     };
-    EXPECT_NE(noteOf(fed).find("centersFrom is pick"), std::string::npos) << noteOf(fed);
+    EXPECT_NE(noteOf(fed).find("saved before version 4"), std::string::npos) << noteOf(fed);
     lg.g.disconnect(fed, 1);
     lg.g.node(fed).params().set("centersFrom", std::string("inputCurves"));
     EXPECT_EQ(maxDisplacement(*before, *lg.eval(fed)), 0.0f);
@@ -7786,6 +8149,176 @@ TEST(Clump, UpstreamClumpCurvesShapesClumpsInsideEachUpstreamClump) {
     EXPECT_GE(clumps, 6u);
     op->params().set("centersFrom", std::string("inputCurves"));
     EXPECT_GT(mixed(valueAs<StrandsPtr>(op->evaluate(EvalContext{}, {StrandsPtr(in), Value(GuidesPtr(centers))}))).first, 0u);
+}
+
+TEST(Clump, PickingTakesEachAxisFromTheCurveRootedNearest) {
+    // Picking with centers linked (version 4): as many clumps as it picks, each along the centers
+    // input's curve rooted nearest, moved to it: two leaning curves lean every clump. A Clump
+    // saved before version 4: upright, the hair's own.
+    std::vector<float> xs;
+    for (int i = 0; i < 60; ++i) xs.push_back((static_cast<float>(i) + 0.5f) / 60.0f);
+    auto in = uprights(xs);
+    auto centers = std::make_shared<GuideSet>();
+    const Vec3f lean = Vec3f(0.6f, 0.8f, 0.0f);
+    centers->add(1, test::straightCurve({0.25f, 0.0f, 0.5f}, lean, 4));
+    centers->add(2, test::straightCurve({0.75f, 0.0f, 0.5f}, lean, 4));
+    auto op = OperatorRegistry::instance().create(op::kClump);
+    op->params().set("count", std::int64_t{8});
+    op->params().set("strength", 1.0);
+    op->params().set("profile", Ramp::constant(1.0f));
+    op->params().set("packing", 0.0);
+    auto run = [&] { return valueAs<StrandsPtr>(op->evaluate(EvalContext{}, {StrandsPtr(in), Value(GuidesPtr(centers))})); };
+    auto meanLean = [&](const StrandsPtr& out) {
+        double sum = 0.0;
+        for (std::size_t s = 0; s < out->strandCount(); ++s) {
+            sum += out->strandPoints(s)[out->strandPointCount(s) - 1].x - out->strandPoints(s)[0].x;
+        }
+        return sum / static_cast<double>(out->strandCount());
+    };
+    const StrandsPtr leaned = run();
+    ASSERT_TRUE(leaned);
+    EXPECT_GT(meanLean(leaned), 0.45) << "each clump along a leaning curve";
+    const std::vector<float>& ids = *leaned->strandChannel("clumpId");
+    EXPECT_GT(std::set<float>(ids.begin(), ids.end()).size(), 4u) << "as many clumps as it picks, not one per curve";
+    op->setNodeVersion(3);
+    EXPECT_LT(std::abs(meanLean(run())), 0.05) << "saved before version 4: the centers input left";
+}
+
+TEST(Clump, WithinEveryGroupPicksClumpsOfItsOwn) {
+    // within (version 4): each group picks its own clumps, at least one, so a group too small for
+    // one at the spacing still clumps, and no clump takes two groups' strands.
+    std::vector<float> xs;
+    for (int i = 0; i < 60; ++i) xs.push_back((static_cast<float>(i) + 0.5f) / 60.0f);
+    auto in = uprights(xs);
+    std::vector<float>& locks = in->addStrandChannel("lockId", -1.0f);
+    for (std::size_t i = 0; i < xs.size(); ++i) locks[i] = i >= 58 ? 3.0f : static_cast<float>(i / 20);
+    auto op = OperatorRegistry::instance().create(op::kClump);
+    op->params().set("count", std::int64_t{6});
+    op->params().set("within", std::string("lockId"));
+    const StrandsPtr out = valueAs<StrandsPtr>(op->evaluate(EvalContext{}, {StrandsPtr(in), Value{}}));
+    ASSERT_TRUE(out);
+    const std::vector<float>& ids = *out->strandChannel("clumpId");
+    std::map<float, std::set<float>> locksOf;
+    for (std::size_t s = 0; s < ids.size(); ++s) {
+        EXPECT_GE(ids[s], 0.0f) << "strand " << s << " in no clump";
+        locksOf[ids[s]].insert(locks[s]);
+    }
+    for (const auto& [id, inLocks] : locksOf) EXPECT_EQ(inLocks.size(), 1u) << "clump " << id << " across groups";
+    EXPECT_EQ(ids[58], ids[59]) << "the two-strand group one clump";
+}
+
+TEST(Clump, ClumpByCentersShapesAClumpAtEachCurveAndPointsFollowTheHair) {
+    // clumpBy centers (version 4): a clump at each center. Curves shape their clumps (as
+    // inputCurves); within keeps each inside its group (as upstreamClumpCurves). Centers that are
+    // points (no two points apart: a Scatter of length 0) only place clumps, each following the
+    // hair (as inputPoints), whatever their length was.
+    std::vector<float> xs;
+    for (int i = 0; i < 72; ++i) xs.push_back((static_cast<float>(i) + 0.5f) / 72.0f);
+    auto in = uprights(xs);
+    std::vector<float>& sections = in->addStrandChannel("braidSection", -1.0f);
+    for (std::size_t i = 0; i < xs.size(); ++i) sections[i] = static_cast<float>(i % 3);
+    auto curves = std::make_shared<GuideSet>();
+    auto points = std::make_shared<GuideSet>();
+    for (int c = 0; c < 18; ++c) {
+        const float x = (static_cast<float>(c) + 0.5f) / 18.0f;
+        curves->add(static_cast<GuideId>(c + 1), test::straightCurve({x, 0.0f, 0.5f}, Vec3f(0.5f, 0.8f, 0.0f), 4));
+        points->add(static_cast<GuideId>(c + 1), std::vector<Vec3f>(4, Vec3f(x, 0.0f, 0.5f)));
+    }
+    auto run = [&](const std::map<std::string, std::string>& choices, const GuidesPtr& centers) {
+        auto op = OperatorRegistry::instance().create(op::kClump);
+        op->params().set("strength", 0.8);
+        for (const auto& [name, value] : choices) op->params().set(name, value);
+        return valueAs<StrandsPtr>(op->evaluate(EvalContext{}, {StrandsPtr(in), Value(centers)}))->contentHash();
+    };
+    EXPECT_EQ(run({{"clumpBy", "centers"}}, curves), run({{"centersFrom", "inputCurves"}}, curves));
+    EXPECT_EQ(run({{"clumpBy", "centers"}, {"within", "braidSection"}}, curves),
+              run({{"centersFrom", "upstreamClumpCurves"}, {"upstreamChannel", "braidSection"}}, curves));
+    EXPECT_NE(run({{"clumpBy", "centers"}}, curves), run({{"centersFrom", "inputPoints"}}, curves));
+    EXPECT_EQ(run({{"clumpBy", "centers"}}, points), run({{"centersFrom", "inputPoints"}}, points));
+    EXPECT_EQ(run({{"centersFrom", "inputCurves"}}, points), run({{"centersFrom", "inputPoints"}}, points));
+    EXPECT_TRUE(clumpCentersAreSpots(Value(GuidesPtr(points))));
+    EXPECT_FALSE(clumpCentersAreSpots(Value(GuidesPtr(curves))));
+}
+
+TEST(Clump, KeepingLengthItGathersAsTightlyAsItsProfileSaysAlongABend) {
+    // Strands bending over (arcs of radius 2), each rooted up to 0.6 from one center of the same
+    // bend, of lengths 2.4 to 3.6, pulled in by 0.2 of their length (strength 1, a steep profile),
+    // keepLength on. Version 4 walks each along the pull's shape: every tip on the clump's axis
+    // (or on along its last way, past a shorter axis), each segment its length; version 5 the same,
+    // past the axis's tip on round its bend (issue #170). Version 3 lays each
+    // segment the pull's way by its index: lagging along the clump where the pull lengthened the
+    // strand, it runs beside the bent axis, the tips off it.
+    auto arc = [](const Vec3f& root, float span) {
+        std::vector<Vec3f> pts;
+        for (int k = 0; k < 24; ++k) {
+            const float a = span * static_cast<float>(k) / 23.0f;
+            pts.push_back(root + Vec3f(2.0f * (1.0f - std::cos(a)), 2.0f * std::sin(a), 0.0f));
+        }
+        return pts;
+    };
+    auto in = std::make_shared<StrandSet>();
+    std::uint64_t id = 1;
+    for (int i = 0; i < 6; ++i) {
+        for (int j = 0; j < 6; ++j) {
+            const Vec3f root(-0.6f + 0.24f * static_cast<float>(i), 0.0f, -0.6f + 0.24f * static_cast<float>(j));
+            in->addStrand(id++, arc(root, 1.2f + 0.6f * static_cast<float>((i * 7 + j * 3) % 6) / 5.0f));
+        }
+    }
+    auto centers = std::make_shared<GuideSet>();
+    const std::vector<Vec3f> axis = arc(Vec3f(0.0f, 0.0f, 0.0f), 1.5f);
+    centers->add(1, axis);
+    auto op = OperatorRegistry::instance().create(op::kClump);
+    op->params().set("clumpBy", std::string("centers"));
+    op->params().set("strength", 1.0);
+    op->params().set("packing", 0.0);
+    op->params().set("profile", Ramp{{0.0f, 0.0f}, {0.2f, 1.0f}, {1.0f, 1.0f}});
+    auto run = [&] { return valueAs<StrandsPtr>(op->evaluate(EvalContext{}, {StrandsPtr(in), Value(GuidesPtr(centers))})); };
+    // How far a point lies from the axis (past its tip: on along its last way, or on round its bend).
+    bool roundPast = true;
+    auto offAxis = [&](const Vec3f& p) {
+        std::vector<Vec3f> line = axis;
+        if (roundPast) {
+            for (int k = 1; k <= 200; ++k) {
+                const float a = 1.5f + 0.005f * static_cast<float>(k);
+                line.push_back(Vec3f(2.0f * (1.0f - std::cos(a)), 2.0f * std::sin(a), 0.0f));
+            }
+        } else {
+            line.push_back(axis.back() + (axis.back() - axis[axis.size() - 2]).normalized() * 3.0f);
+        }
+        float best = 1e9f;
+        for (std::size_t k = 0; k + 1 < line.size(); ++k) {
+            const Vec3f d = line[k + 1] - line[k];
+            const float u = std::clamp((p - line[k]).dot(d) / d.dot(d), 0.0f, 1.0f);
+            best = std::min(best, (p - (line[k] + d * u)).length());
+        }
+        return best;
+    };
+    struct Look {
+        float worstTip = 0.0f, worstLength = 0.0f;
+    };
+    auto look = [&](const StrandsPtr& out) {
+        Look l;
+        for (std::size_t s = 0; s < out->strandCount(); ++s) {
+            const std::size_t n = out->strandPointCount(s);
+            l.worstTip = std::max(l.worstTip, offAxis(out->strandPoints(s)[n - 1]));
+            const float was = arcLength(in->strandPoints(s), n), now = arcLength(out->strandPoints(s), n);
+            l.worstLength = std::max(l.worstLength, std::abs(now / was - 1.0f));
+        }
+        return l;
+    };
+    const Look walked = look(run());
+    EXPECT_LT(walked.worstTip, 0.03f) << "every tip on the clump's axis, on round its bend past its tip";
+    EXPECT_LT(walked.worstLength, 1e-3f) << "each strand its length";
+    op->setNodeVersion(4);
+    roundPast = false;
+    const Look straightPast = look(run());
+    EXPECT_LT(straightPast.worstTip, 0.03f) << "version 4: on along the axis's last way past its tip";
+    EXPECT_LT(straightPast.worstLength, 1e-3f);
+    op->setNodeVersion(3);
+    const Look byIndex = look(run());
+    EXPECT_LT(byIndex.worstLength, 1e-3f);
+    EXPECT_GT(byIndex.worstTip, 3.0f * walked.worstTip) << "version 3: beside the bent axis";
+    std::printf("[ clump  ] keeping length along a bend: tips off the axis %.4f (version 3: %.4f)\n", walked.worstTip, byIndex.worstTip);
 }
 
 TEST(ClumpCenters, StrandsWithoutPointsAreNeverCentersNorRead) {

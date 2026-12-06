@@ -273,6 +273,14 @@ ParamValue paramFromJson(const json& j, const ParamValue* declared, const std::s
         if (!known) throw GraphError("map for param '" + name + "': unknown component '" + component + "'");
         map.min = j.value("min", 0.0f);
         map.max = j.value("max", 1.0f);
+        // A painted map not picked yet (or its name cleared): no map, the param its plain value (the
+        // map's white one, what the param was before the map: issue #165), so the graph applies and
+        // shows the result without one; the graph's JSON keeps the empty map the editors show.
+        if (map.source == MapRef::Source::Guide && map.name.find_first_not_of(" 	") == std::string::npos) {
+            if (declared && std::holds_alternative<std::int64_t>(*declared)) return static_cast<std::int64_t>(std::llround(map.max));
+            if (declared && !std::holds_alternative<double>(*declared)) return *declared;  // a color, a vector: its default
+            return static_cast<double>(map.max);
+        }
         return map;
     }
     if (j.is_string()) return j.get<std::string>();
@@ -802,6 +810,10 @@ std::string operatorSpecsJson() {
                        {"output", portJson(out, false)},
                        {"outputs", outputs},
                        {"params", params}});
+        // Its place in the Graph Editor bar's row of node buttons (quickNodeTypes), when it has one.
+        const std::vector<std::string>& quick = quickNodeTypes();
+        const auto at = std::find(quick.begin(), quick.end(), type);
+        if (at != quick.end()) ops.back()["quick"] = static_cast<int>(at - quick.begin());
     }
     return ops.dump();
 }

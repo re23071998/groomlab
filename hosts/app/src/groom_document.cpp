@@ -1293,7 +1293,7 @@ std::string GroomDocument::connectNodes(const std::string& from, const std::stri
                                         const std::string& input) {
     // The core's checks (graph_edit.h, Maya's Graph Editor's too): the nodes and ports there,
     // types that fit, no cycle; what fed the input before is replaced. Drawn by the user: the node
-    // set to use the input where a dropdown says (a Clump's centersFrom), in the same undo step.
+    // set to use the input where a dropdown says (a Clump's clumpBy), in the same undo step.
     return editGraph("connect " + from + " to " + to, [&](json& g) {
         GraphEdit edit(g.dump());
         edit.connectByHand(from, to, input, output);
@@ -1304,7 +1304,7 @@ std::string GroomDocument::connectNodes(const std::string& from, const std::stri
 std::string GroomDocument::disconnectInput(const std::string& to, const std::string& input) {
     return editGraph("disconnect " + to + "." + input, [&](json& g) {
         GraphEdit edit(g.dump());
-        if (!edit.disconnect(to, input)) throw std::invalid_argument("nothing feeds " + to + "." + input);
+        if (!edit.disconnectByHand(to, input)) throw std::invalid_argument("nothing feeds " + to + "." + input);
         g = json::parse(edit.toJson());
     });
 }
@@ -2585,6 +2585,12 @@ const DisplayFrame& GroomDocument::updateDisplay(const DisplaySettings& settings
     colorChannel_.fill(settings, inputs, [this]() -> const GroomSession& { return session(); });
     // Show Tubes: the shown Braid nodes' section tubes (the session's mesh, kept while they stay).
     fillBraidTubes(settings, inputs, [this]() -> const GroomSession& { return session(); });
+    // Coverage error: the cards shown measured when they are others than the last measure's (on
+    // demand: the panel's switch on; never while a stroke is live, its cards drawn flat).
+    if (settings.cardCoverage) {
+        const ViewResult& view = lastView();
+        inputs.cardCoverage = cardCoverage_.update(view.cards, view.cardStrands.get(), !inputs.stroke);
+    }
     const bool ownColors = !groupColors_.empty() && settings.guideGroupColors.empty();
     const std::string seed = settings.guideColorSeed.empty() ? guideColorSeed() : std::string();
     if (ownColors || !seed.empty()) {

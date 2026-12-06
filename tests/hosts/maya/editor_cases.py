@@ -125,6 +125,26 @@ class GraphEditorTest(unittest.TestCase):
         cmds.undo()  # the whole edit is one undo step
         self.assertNotIn(name, [n["name"] for n in groomlab.get_graph(self.groom, expand_default=True)["nodes"]])
 
+    def test_bar_node_buttons_add_their_node(self):
+        # Issue 162: the bar's row of node buttons (node_catalog.h quickNodeTypes, each spec's
+        # "quick"), each adding its node as Add Node does: after the selected node.
+        buttons = self.editor.quick_buttons
+        self.assertEqual([b.property("nodeType") for b in buttons], self.ge.quick_types(self.editor.catalog))
+        self.assertEqual([b.property("nodeType") for b in buttons][:3], ["Scatter", "Interpolate", "Clump"])
+        for b in buttons:
+            self.assertFalse(b.icon().isNull(), b.property("nodeType") + ": no ui_node_ glyph")
+            self.assertTrue(b.toolTip().startswith("Add "))
+        noise = next(b for b in buttons if b.property("nodeType") == "Noise")
+        before = set(self.editor.model.order)
+        self.editor.items["length"].setSelected(True)
+        noise.click()
+        made = set(self.editor.model.order) - before
+        self.assertEqual(len(made), 1)
+        name = made.pop()
+        self.assertEqual(self.editor.model.node_type(name), "Noise")
+        self.assertEqual(self.editor.model.source_of(name, "strands"), "length")
+        self.assertEqual(groomlab.errors(self.groom), [])
+
     def test_param_panel_follows_selection_and_edits(self):
         self.editor.items["scatter"].setSelected(True)
         self.assertEqual(self.editor.params.node, "scatter")
@@ -1594,15 +1614,14 @@ class GraphEditorTest(unittest.TestCase):
         # A Curve node drives Clump's profile; the curve editor edits ramps.
         clump = self.editor.add_node("Clump")
         self.editor.link("interpolate", clump, "strands")
-        self.assertEqual(self.editor.model.param(clump, "centersFrom"), "pick")
+        self.assertEqual(self.editor.model.param(clump, "clumpBy"), "count")
         self.editor.link("guides", clump, "centers")  # drawn by hand: the Clump takes the guides' curves
-        self.assertEqual(self.editor.model.param(clump, "centersFrom"), "inputCurves")
+        self.assertEqual(self.editor.model.param(clump, "clumpBy"), "centers")
         self.editor.link(clump, "length", "strands")
         self.editor.scene.clearSelection()
         self.editor.items[clump].setSelected(True)
-        self.assertTrue(self._shown("centersFrom"))
-        self.assertFalse(self._shown("clumpBy"))  # not picking: hidden by the dropdown
-        self.assertFalse(self._shown("count"))    # and with it what clumpBy shows
+        self.assertTrue(self._shown("clumpBy"))
+        self.assertFalse(self._shown("count"))  # clumpBy centers: no count to pick
         self.assertTrue(self._shown("strength"))
         self.assertTrue(self._shown("clumpChannel"))  # the attribute it writes, in sight (not in Advanced)
         ramps = self.editor.params.findChildren(widgets.RampEditor)
@@ -3100,18 +3119,18 @@ class GraphEditorTest(unittest.TestCase):
 
         # Put in after clumpLarge, clumpSmall clumps inside its clumps under a name of its own
         # (issue #115): nothing overwritten. Its own clumps under clumpLarge's name: the warning.
-        self.assertEqual(model.param("clumpSmall", "centersFrom"), "upstreamClump")
+        self.assertEqual(model.param("clumpSmall", "within"), "clumpId")
         self.assertEqual(model.param("clumpSmall", "clumpChannel"), "subClumpId")
         self.assertEqual(rows("clumpSmall")["clumpChannel"][2], "")
-        self.editor.set_param("clumpSmall", "centersFrom", "pick")
+        self.editor.set_param("clumpSmall", "within", "")
         self.editor.set_param("clumpSmall", "clumpChannel", "clumpId")
         clump = rows("clumpSmall")
         self.assertEqual(clump["clumpChannel"][0], "Writes")
         self.assertIsInstance(clump["clumpChannel"][1], QtWidgets.QLineEdit)  # a name of its own: no dropdown
         self.assertIn("overwrites clumpId from clumpLarge", clump["clumpChannel"][2])
-        self.assertEqual(clump["regionChannel"][0], "Reads")
-        self.assertIn("no node upstream writes region", clump["regionChannel"][2])
-        self.assertNotIn("clumpSmall", self.editor.attribute_notes)  # region by default: optional, no badge
+        self.assertEqual(clump["within"][0], "Reads")
+        self.assertNotIn("regionChannel", clump)  # retired: only on Clumps saved before version 4
+        self.assertNotIn("clumpSmall", self.editor.attribute_notes)  # within none: nothing to read, no badge
         curl = rows("curl")["clumpChannel"]
         self.assertEqual(curl[0], "Reads")
         self.assertIn("no node upstream writes lockId", curl[2])
@@ -3718,6 +3737,87 @@ class PaletteTickBudgetTest(unittest.TestCase):
             tools.deleteLater()
 
 
+class RampEndsTest(unittest.TestCase):
+    """The curve editor's ends (the core's Ramp::withEnds, as the app's and Blender's): a key at 0
+    and at 1, added where a value has none with the curve the same, dragged up and down only, never
+    removed, one handle each (the one into the curve)."""
+
+    def test_ends(self):
+        from groomlab.ui import widgets
+        from groomlab.ui.qt import QtCore
+
+        def same_curve(value):
+            keys, handles, linear = widgets.ramp_entries(value)
+            ends, end_handles = widgets.ramp_with_ends(keys, handles, linear)
+            self.assertEqual((ends[0][0], ends[-1][0]), (0.0, 1.0), value)
+            for i in range(101):
+                t = i / 100.0
+                self.assertAlmostEqual(widgets.ramp_at(ends, end_handles, linear, t),
+                                       widgets.ramp_at(keys, handles, linear, t), places=5, msg=(value, t))
+            return ends, end_handles
+
+        for value in ([[0, 1], [0.2, 0]], [[0.3, 0.2], [0.6, 1], [0.8, 0.4]], [[0.25, 0.5], [0.75, 0.1]],
+                      [[0.2, 0], [0.5, 1, 2, -1], [0.9, 0.3, 0.5, 0.5, 0.2, 0.7]], [[0.1, 0.5, 3], [1, 1]],
+                      {"keys": [[0.2, 0], [0.7, 1]], "linear": True}, [[0, 0.5], [0.5, 0.5], [0.7, 0.5]]):
+            same_curve(value)
+        # As the core: the key beside a new end flat toward it, its other slope kept.
+        ends, handles = same_curve([[0, 1], [0.2, 0]])
+        self.assertEqual(ends, [[0.0, 1.0], [0.2, 0.0], [1.0, 0.0]])
+        self.assertAlmostEqual(handles[1][0], -5.0, places=5)
+        self.assertEqual(handles[1][1], 0.0)
+        self.assertEqual((handles[0], handles[2]), (None, None))
+        self.assertEqual(same_curve([[0, 0.5], [0.5, 0.5], [0.7, 0.5]])[1], [None] * 4)
+        self.assertEqual(widgets.ramp_with_ends([[0.0, 0.5]], [None], False), ([[0.0, 0.5], [1.0, 0.5]], [None, None]))
+        full = [[0.0, 0.0], [0.5, 1.0], [1.0, 0.2]]
+        self.assertEqual(widgets.ramp_with_ends(full, [None] * 3, False), (full, [None] * 3))
+        # Keys added between the ends, even at 0 or 1 (the core's Ramp::addKey).
+        keys, handles = [[0.0, 0.0], [1.0, 1.0]], [None, None]
+        self.assertEqual(widgets.ramp_add_key(keys, handles, 0.5, 0.2), 1)
+        self.assertEqual(widgets.ramp_add_key(keys, handles, 0.0, 0.4), 1)
+        self.assertEqual(widgets.ramp_add_key(keys, handles, 1.0, 0.6), 3)
+        self.assertEqual((keys[0], keys[-1], len(handles)), ([0.0, 0.0], [1.0, 1.0], 5))
+
+        editor = widgets.RampEditor([[0, 1], [0.2, 0]])
+        try:
+            editor.resize(300, 140)
+            editor.show()
+            wait(20)
+            self.assertEqual(len(editor.keys), 3)
+            self.assertEqual(editor.value(), [[0, 1], [0.2, 0]])  # (as it came until edited)
+            editor.setValue([[0, 0.5]])
+            self.assertEqual(editor.keys, [[0.0, 0.5], [1.0, 0.5]])
+            self.assertEqual(editor.value(), [[0, 0.5]])
+            editor.setValue([[0, 0.0], [0.5, 1.0], [1, 0.5]])
+
+            def at(k):
+                p = editor.to_screen(*editor.keys[k])
+                return QtCore.QPoint(int(round(p.x())), int(round(p.y())))
+
+            drag(editor, at(0), at(0) + QtCore.QPoint(60, -20))  # right and up: only up
+            self.assertEqual(editor.keys[0][0], 0.0)
+            self.assertGreater(editor.keys[0][1], 0.05)
+            drag(editor, at(2), at(2) + QtCore.QPoint(-60, 20))  # left and down: only down
+            self.assertEqual(editor.keys[2][0], 1.0)
+            self.assertLess(editor.keys[2][1], 0.45)
+            self.assertEqual(len(editor.keys), 3)
+            # One handle at an end: out of the first key, into the last.
+            self.assertEqual([editor.handle_shown(0, s) for s in (0, 1)], [False, True])
+            self.assertEqual([editor.handle_shown(2, s) for s in (0, 1)], [True, False])
+            self.assertEqual([editor.handle_shown(1, s) for s in (0, 1)], [True, True])
+            editor._picked = 0
+            self.assertNotEqual(editor.handle_at(editor.handle_points(0)[0]), (0, 0))
+            self.assertEqual(editor.handle_at(editor.handle_points(0)[1]), (0, 1))
+            # An end is never removed; the menu's Remove Key is off on it.
+            self.assertFalse(editor.is_end(1))
+            self.assertTrue(editor.is_end(0) and editor.is_end(2))
+            # The value saved once edited: with its ends.
+            value = editor.value()
+            self.assertEqual((value[0][0], value[-1][0]), (0.0, 1.0))
+        finally:
+            editor.close()
+            editor.deleteLater()
+
+
 class ToolScrollTest(unittest.TestCase):
     """Issue 114: each tool's card in the Groom Tools panel comes back where it was left scrolled
     (palette.ToolPalette.keep_scroll); a tool not shown before starts at the top."""
@@ -3780,6 +3880,64 @@ class ToolScrollTest(unittest.TestCase):
             cmds.setToolTo("selectSuperContext")
             tools.close()
             tools.deleteLater()
+
+
+class DragScrollTest(unittest.TestCase):
+    """Issue 160: Alt + middle drag over a panel widgets.drag_scroll marked scrolls it, over its
+    fields too (the field takes no press); a panel not marked and Maya's viewport keep the press,
+    and the viewport's Python wrapper lives on (a parentWidget() walk from it in the filter left it
+    dead in PySide2)."""
+
+    def test_alt_middle_drag(self):
+        from maya import OpenMayaUI as omui
+        from groomlab.ui import widgets
+        from groomlab.ui.qt import QtCore, QtGui, QtWidgets, shiboken
+        alt, middle = QtCore.Qt.AltModifier, QtCore.Qt.MiddleButton
+
+        def column():
+            area = QtWidgets.QScrollArea()
+            area.setWidgetResizable(True)
+            inner = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(inner)
+            field = QtWidgets.QSpinBox()
+            layout.addWidget(field)
+            layout.addSpacing(2000)
+            area.setWidget(inner)
+            area.resize(200, 300)
+            area.show()
+            return area, field
+
+        def drag(widget, dy):
+            at = QtCore.QPoint(5, 5)
+            for kind, pos, buttons in ((QtCore.QEvent.MouseButtonPress, at, middle),
+                                       (QtCore.QEvent.MouseMove, at + QtCore.QPoint(0, dy), middle),
+                                       (QtCore.QEvent.MouseButtonRelease, at + QtCore.QPoint(0, dy), QtCore.Qt.NoButton)):
+                QtWidgets.QApplication.sendEvent(widget, QtGui.QMouseEvent(
+                    kind, QtCore.QPointF(pos), QtCore.QPointF(widget.mapToGlobal(pos)), middle, buttons, alt))
+
+        marked, field = column()
+        loose, loose_field = column()
+        try:
+            widgets.drag_scroll(marked)
+            wait(50)
+            bar = marked.verticalScrollBar()
+            self.assertGreater(bar.maximum(), 100)
+            drag(field, -60)
+            self.assertEqual(bar.value(), 60, "the content follows the pointer up")
+            self.assertEqual(QtWidgets.QApplication.overrideCursor(), None, "the release ends the drag")
+            drag(field, 25)
+            self.assertEqual(bar.value(), 35)
+            drag(loose_field, -60)
+            self.assertEqual(loose.verticalScrollBar().value(), 0, "a panel not marked keeps the press")
+            view = omui.M3dView.active3dView()
+            port = shiboken.wrapInstance(int(view.widget()), QtWidgets.QWidget)
+            drag(port, 0)
+            self.assertTrue(shiboken.isValid(port), "Maya's viewport: its wrapper lives on")
+            self.assertEqual(bar.value(), 35)
+        finally:
+            for area in (marked, loose):
+                area.close()
+                area.deleteLater()
 
 
 class TransferWindowTest(unittest.TestCase):

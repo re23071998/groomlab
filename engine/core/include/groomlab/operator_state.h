@@ -40,6 +40,24 @@ class FlowField;  // flow.h
 constexpr std::size_t kClumpCenterSamples = 32;
 constexpr std::size_t kClumpCenterSamplesMost = 256;
 constexpr std::uint32_t kNoClumpCenter = 0xffffffffu;
+
+// A Clump's choices of its centers (ClumpOp): whether it picks them (clumpBy count or size) or takes
+// one at each of its centers input's (clumpBy centers), whether each axis is the centers' curve
+// (else, centersFrom inputPoints, the hair's) and the channel it clumps within (empty: anywhere).
+// Clumps saved before version 4 in their terms: centersFrom pick picks, inputPoints and inputCurves
+// take the centers (inputPoints the hair's axes), upstreamClump picks within upstreamChannel,
+// upstreamClumpCurves takes them within it. Anything else in centersFrom: `known` false.
+struct ClumpChoices {
+    bool pick = true;
+    bool axesFromCenters = true;
+    std::string within;
+    bool known = true;
+};
+ClumpChoices clumpChoices(const ParamSet& params);
+// Whether every curve of a Clump's centers input is a point (no two points apart: single points, a
+// Scatter of length 0), so they only place the clumps and a Clump of version 4 follows the hair
+// there. Nothing, or no curve: false.
+bool clumpCentersAreSpots(const Value& centers);
 // The points a center's curve takes to follow `points`: a sample every 15 degrees of its turning
 // (the sum of the angles between its segments), in steps of kClumpCenterSamples, from
 // kClumpCenterSamples to kClumpCenterSamplesMost. A run takes the most any of its centers does.
@@ -51,7 +69,7 @@ std::size_t clumpCenterSamples(const Vec3f* points, std::size_t count);
 void clumpGuideCurve(const Vec3f* points, std::size_t count, Vec3f* out, std::size_t samples = kClumpCenterSamples);
 
 // What Clump made `output` from: its centers (the ones with 2 points or more, with centersFrom
-// inputPoints 1 or more, in the centers' order), their curves resampled to `samples` points each
+// input and axisFrom hair 1 or more, in the centers' order), their curves resampled to `samples` points each
 // (the center's own, or its axis strand's: `axes`), and each strand's center (kNoClumpCenter:
 // not clumped, a shaft or a vane without centers). The assignment is by root (and parts, vanes),
 // so it holds while the strands' and centers' roots stay.
@@ -68,7 +86,7 @@ struct ClumpState {
     // strand rooted on the scalp, no centerWeight left one out: the same while no root moves).
     // Empty otherwise.
     std::vector<std::size_t> chosen;
-    // With centersFrom inputPoints: per center (in `curves` order), the strand of the
+    // With centersFrom input (axisFrom hair): per center (in `curves` order), the strand of the
     // strands it takes whose points (resampled) are that center's curve, the one it gathers nearest
     // the center's root (kNoClumpCenter: it gathers none, its curve is its first point). The same
     // while no root moves. Empty otherwise (the curves are the centers' own).
@@ -302,8 +320,9 @@ bool collideMeshPush(const ScalpMesh& mesh, Vec3f& p, float to, float maxDepth, 
 // The part lines a Part node with params `part` opens on `strands` (the strands it takes) on
 // `scalp`: with partsFrom auto the ones findAutoParts finds there (parts.h), else `painted` (the
 // groom's "parts" external). What PartOp opens, for a host drawing a selected Part's parts. Null
-// without any.
-PartsPtr partLinesFor(const ParamSet& part, const StrandSet& strands, const ScalpMesh& scalp, const PartsPtr& painted);
+// without any. `version`: the node's (from 4 found with the flow gathered at the roots).
+PartsPtr partLinesFor(const ParamSet& part, const StrandSet& strands, const ScalpMesh& scalp, const PartsPtr& painted,
+                      int version);
 // The part lines a Part of partsFrom auto found in the strands it took for `output` (its last
 // result, or what the graph handed on of it with no strand hidden), into *lines: null when it
 // found none (or had no scalp) and handed its strands on as they came. A host opening the parts
