@@ -2742,6 +2742,12 @@ struct TipWalk {
     float h, done;      // the step, the walk's length past the tip so far
     uint steps;
 };
+// The walk's template (tipWalkStart), one period of bends in (u, t x u): the thread's own, a
+// strand's walk at a time (each kernel walks one). Not an array handed to tipWalkTo: DirectX 11
+// (FXC's copy of an array parameter, inlined into the strand's loop) read it at a step's index
+// wrong, its walks off by whole units past coiled centers' tips (a period of more than one
+// sample), where OpenGL and the CPU agreed.
+static float2 sTipPeriod[TIP_HISTORY / 2];
 float2 cmul(float2 x, float2 y) { return float2(x.x * y.x - x.y * y.y, x.x * y.y + x.y * y.x); }
 float2 cconj(float2 x) { return float2(x.x, -x.y); }
 // v (square to t) carried from way t to way t2 by the least rotation between them.
@@ -2773,11 +2779,11 @@ struct CenterTip : ITipCurve {
 // Point i of `points` read every `stride` samples back from the curve's tip (the last, the tip).
 float3 tipPoint<C : ITipCurve>(C curve, uint i, uint points, uint stride) { return curve.point(curve.samples() - 1u - stride * (points - 1u - i)); }
 // The walk at the curve's tip (its frame normal there `normal`: any where none is used), its
-// template into `period` (one period of bends, in (u, t x u)), `amount` of its turning (0-1).
-TipWalk tipWalkStart<C : ITipCurve>(C curve, float3 normal, float amount, out float2 period[TIP_HISTORY / 2]) {
+// template into sTipPeriod (one period of bends, in (u, t x u)), `amount` of its turning (0-1).
+TipWalk tipWalkStart<C : ITipCurve>(C curve, float3 normal, float amount) {
     TipWalk w = {};
     const uint samples = curve.samples();
-    for (uint k = 0u; k < uint(TIP_HISTORY / 2); ++k) period[k] = float2(0.0f, 0.0f);
+    for (uint k = 0u; k < uint(TIP_HISTORY / 2); ++k) sTipPeriod[k] = float2(0.0f, 0.0f);
     const float3 tip = curve.point(samples - 1u);
     w.p = tip;
     w.before = tip;
@@ -2862,7 +2868,7 @@ TipWalk tipWalkStart<C : ITipCurve>(C curve, float3 normal, float amount, out fl
             sum += cmul(bends[count - w.lag + k - q * w.lag], turn);
             turn = cmul(turn, w.spin);
         }
-        period[k] = sum * (read / float(periods));
+        sTipPeriod[k] = sum * (read / float(periods));
     }
     // On from the tip: the bend frame carried from the last chord's way to the last segment's.
     w.u = transported(u, t, w.t);
@@ -2871,7 +2877,7 @@ TipWalk tipWalkStart<C : ITipCurve>(C curve, float3 normal, float amount, out fl
 }
 #undef TIP_SMOOTHED
 // The walk taken on to `past` beyond the tip (never back): the point there and the center's frame.
-void tipWalkTo(inout TipWalk w, float2 period[TIP_HISTORY / 2], float past, out float3 at, out Frame fr) {
+void tipWalkTo(inout TipWalk w, float past, out float3 at, out Frame fr) {
     while (w.done < past && w.h > 0.0f) {
         w.before = w.p;
         w.tBefore = w.t;
@@ -2880,7 +2886,7 @@ void tipWalkTo(inout TipWalk w, float2 period[TIP_HISTORY / 2], float past, out 
         if (w.steps < uint(TIP_STEPS)) {
             const uint k = w.steps % w.lag;
             if (k == 0u) w.turned = cmul(w.turned, w.spin);
-            float2 b = cmul(period[k], w.turned);
+            float2 b = cmul(sTipPeriod[k], w.turned);
             const float s = sqrt(dot(b, b));
             if (s > 0.95f) b = b * (0.95f / s);
             t2 = normalized(w.t * sqrt(1.0f - dot(b, b)) + w.u * b.x + cross(w.t, w.u) * b.y);
@@ -3028,7 +3034,6 @@ bool clumpStrand(uint s) {
     const bool curvedPast = continuity > 0.0f && samples >= 3u;
     const bool framed = lockRadius > 0.0f || shaped;
     TipWalk tip = {};
-    float2 tipPeriod[TIP_HISTORY / 2] = {};
     bool tipStarted = false;
     float arc = 0.0f;  // the strand's length up to point i, as it came
     uint k = 0;        // the center's sample at or before it
@@ -3065,10 +3070,10 @@ bool clumpStrand(uint s) {
                     if (!tipStarted) {
                         CenterTip center;
                         center.c = c;
-                        tip = tipWalkStart(center, framed ? centerFrame(c, samples - 1).n : float3(0.0f, 0.0f, 0.0f), continuity, tipPeriod);
+                        tip = tipWalkStart(center, framed ? centerFrame(c, samples - 1).n : float3(0.0f, 0.0f, 0.0f), continuity);
                         tipStarted = true;
                     }
-                    tipWalkTo(tip, tipPeriod, arc - centerLength, at, pastFrame);
+                    tipWalkTo(tip, arc - centerLength, at, pastFrame);
                     past = true;
                 } else {
                     at = at + tipWay * (arc - centerLength);
@@ -3166,7 +3171,6 @@ void keepLengthAlongPull(uint begin, uint n, float continuity) {
     if (n < 2) return;
     const bool curvedPast = continuity > 0.0f && n >= 4u;
     TipWalk tip = {};
-    float2 tipPeriod[TIP_HISTORY / 2] = {};
     bool tipStarted = false;
     float3 rebuilt = loadPoint(begin), before = rebuilt;
     float3 aimed = pulledPoint(begin);  // the target the point before was walked toward
@@ -3199,11 +3203,11 @@ void keepLengthAlongPull(uint begin, uint n, float continuity) {
                 PulledTip pulled;
                 pulled.begin = begin;
                 pulled.n = n;
-                tip = tipWalkStart(pulled, float3(0.0f, 0.0f, 0.0f), continuity, tipPeriod);
+                tip = tipWalkStart(pulled, float3(0.0f, 0.0f, 0.0f), continuity);
                 tipStarted = true;
             }
             Frame unused;
-            tipWalkTo(tip, tipPeriod, s - base - span, target, unused);
+            tipWalkTo(tip, s - base - span, target, unused);
             // Each segment the continuation's chord over it, from the target before: not toward
             // the target from the point (a tight bend's target can lie nearer the lagging point
             // than a segment, its way there turning on a rounding).
@@ -3608,6 +3612,39 @@ void NoisePointsCS(uint3 id : SV_DispatchThreadID) {
 // else that many on the curve through them), walked along with its points (CurlCS); weighted, its
 // own axis is walked once before to its tip for the stretch. The GPU runs a Curl that adds no
 // points (look_chain.cpp).
+
+// sin and cos within an ulp or two of the CPU's (the core's, pm::) at any angle a curl winds to:
+// a GPU's own lose accuracy as the angle grows (Intel's, on DirectX 11 and OpenGL alike, are off
+// by enough at a winding's hundred radians to move a weighted or coiled curl's points a
+// millimetre and turn its tangents 0.007). Cephes' sinf and cosf: the angle less a whole number
+// of quarter turns (pi / 2 in three parts, each product with the count exact), then their
+// polynomials on the rest.
+void sinCosAccurate(float x, out float s, out float c) {
+    PRECISE float k = round(x * 0.636619772367581343f);
+    PRECISE float r0 = x - k * 1.5703125f;
+    PRECISE float r1 = r0 - k * 4.837512969970703125e-4f;
+    PRECISE float r = r1 - k * 7.54978995489188216e-8f;
+    PRECISE float z = r * r;
+    PRECISE float sp = (-1.9515295891e-4f * z + 8.3321608736e-3f) * z - 1.6666654611e-1f;
+    PRECISE float sn = r + r * z * sp;
+    PRECISE float cp = (2.443315711809948e-5f * z - 1.388731625493765e-3f) * z + 4.166664568298827e-2f;
+    PRECISE float cs = 1.0f - 0.5f * z + z * z * cp;
+    const int q = int(k) & 3;
+    s = q == 0 ? sn : q == 1 ? cs : q == 2 ? -sn : -cs;
+    c = q == 0 ? cs : q == 1 ? -sn : q == 2 ? -cs : sn;
+}
+float sinAccurate(float x) {
+    __target_switch { case cpp: return sin(x); default: break; }  // (the CPU: the core's, pm::)
+    float s, c;
+    sinCosAccurate(x, s, c);
+    return s;
+}
+float cosAccurate(float x) {
+    __target_switch { case cpp: return cos(x); default: break; }  // (the CPU: the core's, pm::)
+    float s, c;
+    sinCosAccurate(x, s, c);
+    return c;
+}
 
 #define CURL_GAUSS0 0.211324865f  // two-point Gauss on [0, 1]
 #define CURL_GAUSS1 0.788675135f
@@ -4445,7 +4482,7 @@ CurlSkip curlSkipNear(CurlPlan p, float turns, float along, float lock) {
     if (start < 1.0f || curlDraw(window, CURL_SALT_SKIP_HIT) >= p.skipChance) return k;
     const float u = (x - m) + more;
     k.share = smoothstepStd(0.0f, 1.0f, u / CURL_SKIP_EDGE) * smoothstepStd(0.0f, 1.0f, (1.0f - u) / CURL_SKIP_EDGE) * lock;
-    k.bow = sin(0.5f * kTwoPi * u);
+    k.bow = sinAccurate(0.5f * kTwoPi * u);
     k.start = curlAngleAtTurns(start, p.frequency, p.phase, p.flip);
     k.toward = k.start + CURL_SKIP_SPREAD * (2.0f * curlDraw(window, CURL_SALT_SKIP_TOWARD) - 1.0f);
     return k;
@@ -4544,16 +4581,16 @@ float curlSkippedReachShare(CurlPlan p, float ds, CurlTurn a, float lock0, CurlT
 float3 curlOffsetOf(Frame fr, CurlTurn c, float plane, uint key) {
     if (gFlag.x == 0u || gFlag.x == 3u) {
         const float flat = curlFlatness(), hand = curlHand(key);
-        if (flat == 0.0f && hand > 0.0f) return fr.n * (c.r * cos(c.angle)) + fr.b * (c.r * sin(c.angle));
+        if (flat == 0.0f && hand > 0.0f) return fr.n * (c.r * cosAccurate(c.angle)) + fr.b * (c.r * sinAccurate(c.angle));
         // Flattened: each turn an ellipse, its long axis turned toward the strand's plane by the
         // flatness (at 1 a wave in that plane, as a wave's); wound left: the other way round.
         const float turn = plane * flat;
-        const float3 across = fr.n * cos(turn) + fr.b * sin(turn), side = fr.b * cos(turn) - fr.n * sin(turn);
-        return across * (c.r * cos(c.angle)) + side * (c.r * (1.0f - flat) * hand * sin(c.angle));
+        const float3 across = fr.n * cosAccurate(turn) + fr.b * sinAccurate(turn), side = fr.b * cosAccurate(turn) - fr.n * sinAccurate(turn);
+        return across * (c.r * cosAccurate(c.angle)) + side * (c.r * (1.0f - flat) * hand * sinAccurate(c.angle));
     }
     // A wave or zigzag in the plane at the strand's angle about it.
-    const float3 across = fr.n * cos(plane) + fr.b * sin(plane);
-    return across * (c.r * (gFlag.x == 1u ? sin(c.angle) : zigzagWave(c.angle)));
+    const float3 across = fr.n * cosAccurate(plane) + fr.b * sinAccurate(plane);
+    return across * (c.r * (gFlag.x == 1u ? sinAccurate(c.angle) : zigzagWave(c.angle)));
 }
 
 // ---- Curl keeping the hair's length (keepLength: gValue2.z 1) ------------------------------------
@@ -4592,7 +4629,7 @@ float curlRateAt(float t, float w, float frequency, float spacing, uint key, flo
 // wave's or zigzag's (its one way across) the rate of r times its wave there.
 float curlRunSquared(float r, float rp, float rate, float angle) {
     if (gFlag.x == 1u) {
-        const float o = rp * sin(angle) + r * rate * cos(angle);
+        const float o = rp * sinAccurate(angle) + r * rate * cosAccurate(angle);
         return o * o;
     }
     if (gFlag.x == 2u) {
@@ -4604,7 +4641,7 @@ float curlRunSquared(float r, float rp, float rate, float angle) {
     const float q = 1.0f - curlFlatness();
     if (q < 1.0f) {
         // An ellipse's: its long way's and its short way's (q of it) parts.
-        const float a = rp * cos(angle) - r * rate * sin(angle), b = rp * sin(angle) + r * rate * cos(angle);
+        const float a = rp * cosAccurate(angle) - r * rate * sinAccurate(angle), b = rp * sinAccurate(angle) + r * rate * cosAccurate(angle);
         return a * a + q * q * (b * b);
     }
     return rp * rp + r * rate * (r * rate);

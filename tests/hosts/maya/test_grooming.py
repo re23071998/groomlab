@@ -1897,6 +1897,25 @@ class GroomingTest(unittest.TestCase):
         self.assertEqual(set(groomlab.guide_segments(self.groom, group="primary")), {6})
         self.assertEqual(groomlab.errors(self.groom), [])
 
+    def test_guides_from_points_as_from_curves(self):
+        # Guides from point lists (Guides from Photos' Generate) are the guides degree-1 curves
+        # through the same points make, with no node made in the scene, and one undo step.
+        line = [(0.3, 0.95, 0.0), (0.3, 1.6, 0.3), (0.6, 1.9, 0.6)]
+        from_curve = groomlab.guides_from_curves(self.groom, [cmds.curve(degree=1, point=line)])[0]
+        nodes = set(cmds.ls(dag=True, long=True))
+        from_points = groomlab.guides_from_points(self.groom, [line, [list(p) for p in reversed(line)]])
+        self.assertEqual(len(from_points), 2)
+        self.assertEqual(set(cmds.ls(dag=True, long=True)), nodes)
+        points = guide_points(self.groom)
+        self.assertEqual(len(points[from_points[0]]), len(points[from_curve]))
+        for a, b in zip(points[from_points[0]], points[from_curve]):
+            self.assertLess(max(abs(x - y) for x, y in zip(a, b)), 1e-5, (a, b))
+        cmds.undo()
+        self.assertNotIn(from_points[0], groomlab.guide_ids(self.groom, "primary"))
+        self.assertIn(from_curve, groomlab.guide_ids(self.groom, "primary"))
+        with self.assertRaises(RuntimeError):
+            groomlab.guides_from_points(self.groom, [[(0.0, 1.0, 0.0)]])
+
     def test_scripted_strokes_reach_the_other_scalps(self):
         # A scripted stroke sees every scalp of the groom (its own and the ones add_scalp joins), as
         # the interactive brush does: a guide placed on the ear is rooted there, flow arrows laid
@@ -6442,6 +6461,74 @@ class ReferenceTest(unittest.TestCase):
         cmds.undo()  # the generate
         cmds.undo()  # the touch-ups: one undo step
         self.assertEqual(fr.mask_strokes(self.groom, cam)[0]["radius"], 3.0)
+        # Another tool's strand directions: kept for the photo, read by Generate (curls baked or not),
+        # a missing image or an unknown form refused, None back to the filters; one undo step each.
+        directions = QtGui.QImage(160, 120, QtGui.QImage.Format_RGB32)
+        directions.fill(QtGui.QColor(0, 128, 255))  # (SynthHair's doubled angle: strands running down)
+        field = os.path.join(self.home, "strands_orientation.png").replace("\\", "/")
+        self.assertTrue(directions.save(field))
+        self.assertEqual(fr.view_orientation(self.groom, cam), (None, "doubled_angle"))
+        fr.set_view_orientation(self.groom, cam, field)
+        self.assertEqual(fr.view_orientation(self.groom, cam), (field, "doubled_angle"))
+        self.assertRaises(ValueError, fr.set_view_orientation, self.groom, cam, field, "sideways")
+        self.assertRaises(ValueError, fr.set_view_orientation, self.groom, cam, field + ".missing")
+        learned = fr.generate(self.groom, guide_count=120, symmetry="x", max_length=8.0)
+        self.assertGreater(len(learned["guide_ids"]), 10)
+        baked = fr.generate(self.groom, guide_count=120, symmetry="x", max_length=8.0, bake_curls=True)
+        self.assertGreater(len(baked["guide_ids"]), 10)
+        cmds.undo()
+        cmds.undo()
+        cmds.undo()  # the directions
+        self.assertEqual(fr.view_orientation(self.groom, cam), (None, "doubled_angle"))
+        # Run SynthHair: the artist's own install's commands run (here a stand-in clone writing the
+        # two images), what it writes kept as the photo's directions and mask; a folder that is no
+        # clone said so.
+        clone = os.path.join(self.home, "synth-hair")
+        os.makedirs(clone)
+        with open(os.path.join(clone, "inference_folder.py"), "w") as f:
+            f.write("import os, shutil, sys\n"
+                    "a = sys.argv\n"
+                    "src, out, model = a[a.index('--input-path') + 1], a[a.index('--output-path') + 1], a[a.index('--ckpt-path') + 1]\n"
+                    "kind = '2d_orientation' if model == 'hf:attributes' else 'matte'\n"
+                    "os.makedirs(os.path.join(out, kind), exist_ok=True)\n"
+                    "for name in os.listdir(src):\n"
+                    "    shutil.copy(os.path.join(src, name), os.path.join(out, kind, name.split('.')[0] + '.png'))\n")
+        mayapy = os.path.join(os.path.dirname(sys.executable), "mayapy" + (".exe" if os.name == "nt" else ""))
+        self.assertRaises(RuntimeError, fr.run_synthhair, self.groom, cam, repo=self.home, python=mayapy)
+        made = fr.run_synthhair(self.groom, cam, repo=clone, device="cpu", python=mayapy)
+        self.assertEqual(fr.view_orientation(self.groom, cam)[0], made["orientation"].replace("\\", "/"))
+        self.assertEqual(fr.view_mask(self.groom, cam), made["matte"].replace("\\", "/"))
+        self.assertTrue(made["orientation"].replace("\\", "/").startswith(os.path.dirname(photo) + "/synthhair/strands/"))
+        cmds.undo()  # the run: one step
+        self.assertEqual(fr.view_orientation(self.groom, cam), (None, "doubled_angle"))
+        self.assertIsNone(fr.view_mask(self.groom, cam))
+        # Install SynthHair (stand-in steps putting the clone in place, with the setup's
+        # environment): a failing step says which; then Maya's preferences use the install.
+        own = os.path.join(self.home, "own_synthhair").replace("\\", "/")
+        os.makedirs(own)
+        setup = {"folder": own, "repo": own + "/synth-hair", "device": "cpu", "env": {"GROOMLAB_STANDIN": "1"},
+                 "steps": [{"label": "Failing on purpose", "argv": [mayapy, "-c", "import sys; sys.exit(3)"], "cwd": own}]}
+        with self.assertRaises(RuntimeError) as e:
+            fr.install_synthhair(setup=setup)
+        self.assertIn("Failing on purpose", str(e.exception))
+        setup["steps"] = [{"label": "Putting the clone in place", "cwd": own, "argv": [
+            mayapy, "-c",
+            "import os, shutil, sys\n"
+            "assert os.environ['GROOMLAB_STANDIN'] == '1'\n"
+            "repo = sys.argv[1]\n"
+            "os.makedirs(os.path.join(repo, '.venv', 'Scripts'))\n"
+            "open(os.path.join(repo, '.venv', 'Scripts', 'python.exe'), 'w').close()\n"
+            "shutil.copy(sys.argv[2], os.path.join(repo, 'inference_folder.py'))\n",
+            setup["repo"], os.path.join(clone, "inference_folder.py")]}]
+        fr.set_synthhair_settings(clone, "")
+        steps = []
+        self.assertEqual(fr.install_synthhair(progress=lambda i, n, label: steps.append(label), setup=setup), setup["repo"])
+        self.assertIn("Putting the clone in place", steps)
+        self.assertEqual(fr.synthhair_settings(), ("", ""))
+        self.assertEqual(fr.synthhair_installed(setup["repo"]), "")
+        made = fr.run_synthhair(self.groom, cam, repo=setup["repo"], python=mayapy)
+        self.assertTrue(made["orientation"].replace("\\", "/").endswith("2d_orientation/photo.png"))
+        cmds.undo()
         # A locked camera stays where it is.
         self.ref.lock_reference(cam)
         self.assertFalse(self.ref.apply_solved_camera(cam, dict(solve, position=(0, 0, 100))))
