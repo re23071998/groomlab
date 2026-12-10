@@ -2691,6 +2691,8 @@ class ReferenceTab(_GroomTab):
         need = self.ref.MIN_PAIRS_FIXED if info["keepFocal"] else self.ref.MIN_PAIRS
         if info["rms"] >= 0 and complete >= self.ref.MIN_PAIRS_FIXED:
             text = "Lined up by %d pairs: %.2f px off on average, %.1f mm." % (complete, info["rms"], info["focal"])
+        elif info["filmSetup"]:
+            text = "Lined up by hand: the camera uses its own film setup (Guides from Photos takes it as it is)."
         elif complete:
             text = "%d of %d pairs%s: Align Photo to add more." % (
                 complete, need, " (focal length kept)" if info["keepFocal"] else ", or 4 keeping the focal length")

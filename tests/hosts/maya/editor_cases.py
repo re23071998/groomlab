@@ -5896,6 +5896,12 @@ class ReferenceTabTest(unittest.TestCase):
         self.tab.poll(full=True)
         self.assertIn("Lined up by 7 pairs", self.tab.align_about.text())
         self.assertIn("50.0 mm", self.tab.align_about.text())
+        # Its own film setup: lined up by hand, no solve needed.
+        cmds.setAttr(cam + ".glRefRms", -1.0)
+        reference.set_film_setup(cam, True)
+        self.tab.poll(full=True)
+        self.assertIn("Lined up by hand", self.tab.align_about.text())
+        reference.set_film_setup(cam, False)
         # Align Photo... (the row's menu): the Photos window on the picked photo, its Align stage.
         self.tab.open_window("align")
         window = reference_window.window()
